@@ -38,3 +38,18 @@ The context is bound to the current request thread (and cleared at the end of th
 
 ## Issuer validation
 A valid signature only proves the token was signed with our secret. Default validation checks `exp`/`nbf`; `JwtValidators.createDefaultWithIssuer` adds an `iss` check so tokens minted for another service/environment sharing the key are rejected. A deleted user with a still-valid token passes the filter and gets 404 from `/me`.
+
+## @ManyToOne(fetch = LAZY)
+`@ManyToOne` defaults to EAGER, which loads the related row whether or not you need it. LAZY makes Hibernate put a proxy in `createdBy` and only query when a non-id property is touched. `optional = false` matches the NOT NULL FK (and lets Hibernate skip null handling).
+
+## LazyInitializationException and open-in-view=false
+Touching a lazy proxy after the Hibernate session is closed throws `LazyInitializationException`. Open-in-view keeps the session open through the web layer (hiding the problem, and holding a DB connection during rendering); we disable it. So lazy data must be read inside the service/transaction, which is why `RoomService` maps entities to DTOs before returning.
+
+## N+1 and @EntityGraph
+Listing N rooms with lazy `createdBy` costs 1 query for the rooms + 1 per distinct creator when the DTO mapping touches `createdBy.username`. `@EntityGraph(attributePaths = "createdBy")` on the repository method makes Hibernate join-fetch the creator in the same query. Verified in `RoomIntegrationTest` with Hibernate statistics (prepared statement count).
+
+## readOnly transactions
+`@Transactional(readOnly = true)` keeps one session open for the whole method (so lazy loads work), lets Hibernate skip dirty checking/flush, and hints the driver/DB. `create` is deliberately not transactional so `saveAndFlush` fails inside our try/catch.
+
+## Offset pagination
+`page` + `size` become `OFFSET/LIMIT` plus a `count(*)` for totals. Simple and allows jumping to any page, but deep pages get slower (the DB still walks the skipped rows) and results can shift if rows are inserted between requests. Keyset (cursor) pagination avoids both; we may need it for message history. `max-page-size` caps abuse, and `PagedResponse` avoids serializing Spring's `Page` (unstable JSON shape).

@@ -7,9 +7,19 @@ Base URL `http://localhost:8080`. JSON everywhere. Interactive docs: `/swagger-u
 | POST | `/api/auth/register` | none | 201 `{id, username, email, createdAt}` |
 | POST | `/api/auth/login` | none | 200 `{accessToken, tokenType: "Bearer", expiresIn}` |
 | GET | `/api/users/me` | Bearer JWT | 200 `{id, username, email, createdAt}` |
+| POST | `/api/rooms` | Bearer JWT | 201 `RoomResponse` + `Location: /api/rooms/{id}` |
+| GET | `/api/rooms` | Bearer JWT | 200 `PagedResponse<RoomResponse>` |
+| GET | `/api/rooms/{id}` | Bearer JWT | 200 `RoomResponse` |
 
 Register body: `{"username","email","password"}`. Login body: `{"email","password"}`.
 Send the token as `Authorization: Bearer <accessToken>`.
+
+## Rooms
+Create body: `{"name"}` (trimmed, 3-50 chars). Names are unique case-insensitively.
+`RoomResponse`: `{id, name, createdBy: {id, username}, createdAt}`.
+
+`GET /api/rooms` paging params: `page` (0-based, default 0), `size` (default 20, capped at 100), `sort` (default `createdAt,desc`).
+Response: `{content: [RoomResponse], page, size, totalElements, totalPages}`.
 
 ## Errors
 
@@ -22,7 +32,10 @@ All errors are RFC 9457 `application/problem+json`: `{"status","title","detail"}
 | 401 | no token on a protected path | `Authentication required` |
 | 401 | bad signature, wrong issuer, expired or malformed token | `Invalid or expired token` |
 | 403 | authenticated but not allowed (no roles yet) | `Access denied` |
+| 400 | `{id}` is not a UUID | `Invalid value for parameter 'id'` |
 | 404 | token valid but user no longer exists | `User not found` |
+| 404 | no room with that id | `Room not found` |
+| 409 | duplicate room name (case-insensitive) | `Room name already exists` |
 | 409 | duplicate username / email | `Username is already taken` / `Email is already registered` |
 
 401 responses carry `WWW-Authenticate: Bearer`; a rejected token adds `error="invalid_token"`.

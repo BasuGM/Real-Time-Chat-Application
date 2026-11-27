@@ -1,6 +1,10 @@
 package com.learninglab.chat.controller;
 
+import com.learninglab.chat.config.SecurityConfig;
+import com.learninglab.chat.dto.TokenResponse;
 import com.learninglab.chat.dto.UserResponse;
+import com.learninglab.chat.exception.InvalidCredentialsException;
+import com.learninglab.chat.service.AuthService;
 import com.learninglab.chat.exception.DuplicateUserException;
 import com.learninglab.chat.exception.GlobalExceptionHandler;
 import com.learninglab.chat.service.UserService;
@@ -24,7 +28,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(AuthController.class)
-@Import(GlobalExceptionHandler.class)
+@Import({GlobalExceptionHandler.class, SecurityConfig.class})
 class AuthControllerTest {
 
     @Autowired
@@ -32,6 +36,9 @@ class AuthControllerTest {
 
     @MockitoBean
     UserService userService;
+
+    @MockitoBean
+    AuthService authService;
 
     private static String json(String username, String email, String password) {
         return """
@@ -136,5 +143,40 @@ class AuthControllerTest {
         register("{ not json")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("Malformed JSON request"));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions login(String body) throws Exception {
+        return mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    @Test
+    void loginReturnsToken() throws Exception {
+        when(authService.login(any())).thenReturn(new TokenResponse("tok", "Bearer", 3600));
+
+        login("{\"email\":\"a@x.com\",\"password\":\"secret123\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("tok"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(3600));
+    }
+
+    @Test
+    void loginInvalidCredentialsReturns401ProblemDetail() throws Exception {
+        when(authService.login(any())).thenThrow(new InvalidCredentialsException());
+
+        login("{\"email\":\"a@x.com\",\"password\":\"bad\"}")
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.title").value("Unauthorized"))
+                .andExpect(jsonPath("$.detail").value("Invalid email or password"));
+    }
+
+    @Test
+    void loginValidationReturns400() throws Exception {
+        login("{\"email\":\"not-an-email\",\"password\":\"\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.email").exists())
+                .andExpect(jsonPath("$.errors.password").exists());
+        verify(authService, never()).login(any());
     }
 }

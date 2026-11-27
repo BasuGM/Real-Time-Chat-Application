@@ -11,3 +11,10 @@ spring:
       ddl-auto: validate
   flyway:
     enabled: true
+
+app:
+  jwt:
+    # DEV-ONLY default secret. Always override JWT_SECRET outside local development.
+    secret: ${JWT_SECRET:dev-only-insecure-secret-change-me-0123456789}
+    ttl: ${JWT_TTL:1h}
+    issuer: chat-app

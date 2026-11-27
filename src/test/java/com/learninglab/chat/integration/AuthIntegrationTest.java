@@ -1,5 +1,6 @@
 package com.learninglab.chat.integration;
 
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import com.learninglab.chat.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,6 +40,9 @@ class AuthIntegrationTest {
 
     @Autowired
     MockMvc mockMvc;
+
+    @Autowired
+    JwtDecoder jwtDecoder;
 
     @Autowired
     UserRepository userRepository;
@@ -84,5 +89,49 @@ class AuthIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("Username is already taken"));
         assertThat(userRepository.count()).isEqualTo(1);
+    }
+
+    private ResultActions login(String email, String password) throws Exception {
+        String body = """
+                {"email":"%s","password":"%s"}""".formatted(email, password);
+        return mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    @Test
+    void loginWithMixedCaseEmailReturnsTokenForRegisteredUser() throws Exception {
+        register("alice", "alice@example.com", "secret123").andExpect(status().isCreated());
+
+        String json = login("ALICE@Example.com", "secret123")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(3600))
+                .andReturn().getResponse().getContentAsString();
+        String token = com.jayway.jsonpath.JsonPath.read(json, "$.accessToken");
+
+        var jwt = jwtDecoder.decode(token);
+        assertThat(jwt.getSubject()).isEqualTo(userRepository.findAll().get(0).getId().toString());
+        assertThat(jwt.getClaimAsString("username")).isEqualTo("alice");
+    }
+
+    @Test
+    void loginWithWrongPasswordReturns401() throws Exception {
+        register("alice", "alice@example.com", "secret123").andExpect(status().isCreated());
+
+        login("alice@example.com", "wrong-password")
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("Invalid email or password"));
+        login("nobody@example.com", "secret123")
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("Invalid email or password"));
+    }
+
+    @Test
+    void protectedPathWithoutTokenReturns401() throws Exception {
+        mockMvc.perform(get("/api/anything-protected")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void registerStaysPublic() throws Exception {
+        register("bob", "bob@example.com", "secret123").andExpect(status().isCreated());
     }
 }

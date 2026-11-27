@@ -68,3 +68,30 @@ Once a statement fails in PostgreSQL, the whole transaction is aborted ("command
 
 ## ExecutorService + CountDownLatch
 To test races, N threads must start at the same instant, not as they are submitted. Each task counts down a `ready` latch then blocks on a `start` latch; the test thread waits for `ready`, then releases `start` once. `Future.get()` rethrows any task exception, so "no exceptions" is asserted for free. Then assert the DB end state (exactly one row), not just the responses.
+
+## WebSocket upgrade
+A WebSocket starts as a normal HTTP GET with `Upgrade: websocket`; the server answers 101 and the same TCP connection then carries frames both ways. Because it begins as HTTP, it passes through the servlet filter chain once (we `permitAll` `/ws` and rely on the Origin check there); after the upgrade, Spring Security no longer sees anything.
+
+## STOMP frames
+STOMP is a tiny text protocol on top of the socket: `CONNECT`, `SUBSCRIBE`, `SEND`, `MESSAGE`, `ERROR`, `DISCONNECT`, each a command line, headers, blank line, body. It gives a bare WebSocket the missing pub/sub vocabulary (destinations, subscriptions).
+
+## /app vs /topic
+`/app/**` destinations are routed to our `@MessageMapping` methods (client -> server logic). `/topic/**` goes to the broker, which fans out to subscribers (server -> clients). Clients must never SEND to `/topic` directly, or they could forge broadcasts; the interceptor rejects it.
+
+## Simple broker limits
+`enableSimpleBroker` keeps subscriptions in memory in one JVM: no persistence, no replay for disconnected clients, no clustering. Scaling out needs a relay to RabbitMQ/ActiveMQ. Fine for learning, and history comes from the DB (M8).
+
+## Why JWT on CONNECT
+Browser WebSocket APIs cannot set an `Authorization` header on the handshake, so the token travels in the STOMP CONNECT frame instead. It is checked once; the session then carries the identity. Consequence: a token that expires mid-session does not drop the socket.
+
+## ChannelInterceptor
+Every inbound frame passes through the `clientInboundChannel`; a `ChannelInterceptor.preSend` can inspect, modify (e.g. `accessor.setUser`) or veto (throw) it. Gotcha: use `MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)`, not `wrap`, so `setUser` mutates the real headers.
+
+## Deny-by-default destinations
+Subscriptions are matched against an allow-list regex; anything else is "Unknown destination", and a valid-looking room id still needs a membership check. Unknown rooms are reported as "not a member" so the response does not reveal which rooms exist.
+
+## Heartbeats
+STOMP heartbeats (10 s each way here) are tiny keep-alive frames so each side notices a dead connection (and proxies do not idle-timeout it). The simple broker needs a `TaskScheduler` to send them, hence the `ThreadPoolTaskScheduler` bean.
+
+## What a rejected frame does
+An exception thrown in `preSend` makes Spring send a STOMP `ERROR` frame with the exception message, and (observed in `WebSocketIntegrationTest`) the server then closes the whole WebSocket. The client sees `ERROR` followed by a connection-lost event, so it must reconnect.

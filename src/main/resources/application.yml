@@ -22,3 +22,6 @@ app:
     secret: ${JWT_SECRET:dev-only-insecure-secret-change-me-0123456789}
     ttl: ${JWT_TTL:1h}
     issuer: chat-app
+  websocket:
+    # Comma-separated origin patterns allowed to open /ws. Dev default only.
+    allowed-origins: ${WS_ALLOWED_ORIGINS:http://localhost:*}

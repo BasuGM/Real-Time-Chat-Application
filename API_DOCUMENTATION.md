@@ -32,6 +32,38 @@ The creator of a room is automatically a member. `MemberResponse`: `{userId, use
 - `GET /api/rooms/{id}/members`: members ordered by `joinedAt` ascending (ties by user id). Only members may list; a non-member gets 403 `You are not a member of this room`.
 - All three return 404 `Room not found` for an unknown room.
 
+## WebSocket (STOMP)
+
+- **Endpoint:** `ws://localhost:8080/ws` (plain WebSocket, no SockJS). The handshake itself is unauthenticated; the origin must match `app.websocket.allowed-origins` (env `WS_ALLOWED_ORIGINS`, dev default `http://localhost:*`).
+- **Authenticate on the STOMP `CONNECT` frame** with the native header `Authorization: Bearer <accessToken>` (the token from `/api/auth/login`). Browsers cannot set headers on the WebSocket handshake, which is why the token goes in the STOMP frame.
+- **Allowed destinations** (everything else is rejected):
+
+| Frame | Destination | Rule |
+|---|---|---|
+| SUBSCRIBE | `/topic/rooms/{roomId}` | caller must be a member of the room |
+| SUBSCRIBE | `/topic/rooms/{roomId}/events` | caller must be a member of the room |
+| SEND | `/app/**` | allowed through (no handlers exist until M7) |
+| SEND | anything else, e.g. `/topic/...` | rejected: clients cannot publish to topics directly |
+
+- **Errors:** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated only at CONNECT; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
+- Heartbeats: 10 s in both directions.
+
+```js
+import { Client } from '@stomp/stompjs';
+
+const client = new Client({
+  brokerURL: 'ws://localhost:8080/ws',
+  connectHeaders: { Authorization: `Bearer ${accessToken}` },
+  heartbeatIncoming: 10000,
+  heartbeatOutgoing: 10000,
+  onConnect: () => {
+    client.subscribe(`/topic/rooms/${roomId}`, (frame) => console.log(JSON.parse(frame.body)));
+  },
+  onStompError: (frame) => console.error('rejected:', frame.headers['message']),
+});
+client.activate();
+```
+
 ## Errors
 
 All errors are RFC 9457 `application/problem+json`: `{"status","title","detail"}` (validation errors add `errors`).

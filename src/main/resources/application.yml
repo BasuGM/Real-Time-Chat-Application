@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: chat-app
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/chat}
+    username: ${DB_USERNAME:chat}
+    password: ${DB_PASSWORD:chat}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true

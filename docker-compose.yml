@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: chat-postgres
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_USER: ${DB_USERNAME:-chat}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-chat}
+    ports:
+      - "5432:5432"
+    volumes:
+      - chat-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d chat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  chat-pgdata:

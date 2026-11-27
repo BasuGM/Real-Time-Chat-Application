@@ -8,6 +8,7 @@ import com.learninglab.chat.exception.DuplicateRoomException;
 import com.learninglab.chat.exception.RoomNotFoundException;
 import com.learninglab.chat.exception.UserNotFoundException;
 import com.learninglab.chat.repository.ChatRoomRepository;
+import com.learninglab.chat.repository.RoomMemberRepository;
 import com.learninglab.chat.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -24,6 +25,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -36,6 +38,9 @@ class RoomServiceTest {
 
     @Mock
     UserRepository userRepository;
+
+    @Mock
+    RoomMemberRepository memberRepository;
 
     @InjectMocks
     RoomService roomService;
@@ -61,6 +66,7 @@ class RoomServiceTest {
         assertThat(captor.getValue().getCreatedBy()).isSameAs(creator);
         assertThat(response.name()).isEqualTo("General");
         assertThat(response.createdBy().username()).isEqualTo("alice");
+        verify(memberRepository).insertIfAbsent(any(), eq(creatorId));
     }
 
     @Test
@@ -74,6 +80,7 @@ class RoomServiceTest {
         assertThatThrownBy(() -> roomService.create(creatorId, new CreateRoomRequest("General")))
                 .isInstanceOf(DuplicateRoomException.class)
                 .hasMessage("Room name already exists");
+        verify(memberRepository, never()).insertIfAbsent(any(), any());
     }
 
     @Test

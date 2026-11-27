@@ -9,6 +9,7 @@ import com.learninglab.chat.exception.DuplicateRoomException;
 import com.learninglab.chat.exception.RoomNotFoundException;
 import com.learninglab.chat.exception.UserNotFoundException;
 import com.learninglab.chat.repository.ChatRoomRepository;
+import com.learninglab.chat.repository.RoomMemberRepository;
 import com.learninglab.chat.repository.UserRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Pageable;
@@ -25,19 +26,30 @@ public class RoomService {
 
     private final ChatRoomRepository roomRepository;
     private final UserRepository userRepository;
+    private final RoomMemberRepository memberRepository;
 
-    public RoomService(ChatRoomRepository roomRepository, UserRepository userRepository) {
+    public RoomService(ChatRoomRepository roomRepository, UserRepository userRepository,
+                       RoomMemberRepository memberRepository) {
         this.roomRepository = roomRepository;
         this.userRepository = userRepository;
+        this.memberRepository = memberRepository;
     }
 
-    // Deliberately NOT @Transactional (same reason as registration): the flush must fail inside
-    // this try/catch, not at commit time. createdBy is already loaded, so mapping is safe here.
+    // Transactional so the room and the creator's membership commit or roll back together.
+    //
+    // Catch-and-TRANSLATE is safe here: the flush fails inside the try, we immediately throw a different
+    // exception, and the transaction rolls back (nothing else is attempted on it). Catch-and-CONTINUE
+    // would NOT be: after a failed statement PostgreSQL marks the whole transaction aborted ("current
+    // transaction is aborted, commands ignored until end of transaction block"), and Spring has already
+    // flagged it rollback-only, so any further work (e.g. the membership insert) would fail or be lost.
+    @Transactional
     public RoomResponse create(UUID creatorId, CreateRoomRequest request) {
         User creator = userRepository.findById(creatorId).orElseThrow(UserNotFoundException::new);
         ChatRoom room = new ChatRoom(request.name().trim(), creator);
         try {
-            return RoomResponse.from(roomRepository.saveAndFlush(room));
+            ChatRoom saved = roomRepository.saveAndFlush(room);
+            memberRepository.insertIfAbsent(saved.getId(), creatorId);
+            return RoomResponse.from(saved);
         } catch (DataIntegrityViolationException e) {
             if (mentionsNameConstraint(e)) {
                 throw new DuplicateRoomException();

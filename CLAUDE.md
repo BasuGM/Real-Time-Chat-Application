@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Real-time chat backend: Spring Boot 4.2, Java 21, PostgreSQL, Flyway. Built incrementally by milestone (see [PROGRESS.md](PROGRESS.md); [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) has the full feature scope). Currently registration + login (JWT issuing) are done; request-time token validation (M3), chat rooms, messages, and STOMP WebSocket messaging are still to come. Commits are one per milestone.
+Real-time chat backend: Spring Boot 4.2, Java 21, PostgreSQL, Flyway. Built incrementally by milestone (see [PROGRESS.md](PROGRESS.md); [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) has the full feature scope). **Current status:** M1-M4 done (registration, login/JWT issuing, request-time JWT validation + `GET /api/users/me`, chat rooms); M5 room membership (join/leave/list members, creator auto-joins) in progress; messages and STOMP WebSocket messaging are still to come. Update this line at the end of every milestone. Commits are one per milestone.
 
 ## Commands
 
@@ -25,7 +25,7 @@ Base package `com.learninglab.chat`, layered: `controller` → `service` → `re
 Things that span multiple files:
 
 - **Auth/JWT wiring**: `SecurityConfig` runs a stateless filter chain (CSRF, form login, and basic auth disabled); only `POST /api/auth/register`, `POST /api/auth/login`, Swagger/OpenAPI, and `/error` are public, everything else requires authentication. `JwtConfig` + `JwtProperties` (`app.jwt.*`) build an HS256 `JwtEncoder` and `JwtDecoder` from the shared secret via Spring's Nimbus support (no jjwt). `JwtService` issues tokens; `AuthService` orchestrates login. The `JwtDecoder` bean is not yet in the filter chain (M3), so every protected endpoint currently returns a bare 401.
-- **Schema is owned by Flyway**: migrations in `src/main/resources/db/migration` (`V1__create_users.sql`), and Hibernate is `ddl-auto: validate`. Entity changes need a matching new migration or the app fails at startup.
+- **Schema is owned by Flyway**: migrations in `src/main/resources/db/migration` (`V1`-`V3`: users, chat_rooms, room_members), and Hibernate is `ddl-auto: validate`. Entity changes need a matching new migration or the app fails at startup.
 - `open-in-view` is disabled, so lazy associations must be loaded inside the service/transaction.
 - A `Clock` bean (UTC) is injected where time matters, so tests can fix it.
 

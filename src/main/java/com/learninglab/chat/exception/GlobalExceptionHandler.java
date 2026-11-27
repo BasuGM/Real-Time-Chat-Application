@@ -65,6 +65,13 @@ public class GlobalExceptionHandler {
         return pd;
     }
 
+    @ExceptionHandler(NotRoomMemberException.class)
+    public ProblemDetail handleNotRoomMember(NotRoomMemberException ex) {
+        ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        pd.setTitle("Forbidden");
+        return pd;
+    }
+
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ProblemDetail handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
         ProblemDetail pd = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,

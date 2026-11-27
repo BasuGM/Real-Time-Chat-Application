@@ -53,3 +53,18 @@ Listing N rooms with lazy `createdBy` costs 1 query for the rooms + 1 per distin
 
 ## Offset pagination
 `page` + `size` become `OFFSET/LIMIT` plus a `count(*)` for totals. Simple and allows jumping to any page, but deep pages get slower (the DB still walks the skipped rows) and results can shift if rows are inserted between requests. Keyset (cursor) pagination avoids both; we may need it for message history. `max-page-size` caps abuse, and `PagedResponse` avoids serializing Spring's `Page` (unstable JSON shape).
+
+## Composite key: @EmbeddedId and @MapsId
+`room_members` has no surrogate id; its identity is `(room_id, user_id)`. `RoomMemberId` is an `@Embeddable` record (must be `Serializable`, with equals/hashCode, which records give for free) used as `@EmbeddedId`. The two `@ManyToOne` associations use `@MapsId("roomId")` / `@MapsId("userId")`: the FK column *is* the id column, so Hibernate fills the id from the association instead of mapping the same column twice.
+
+## ON CONFLICT DO NOTHING idempotency
+"Check then insert" is racy: two requests both see "not a member" and one hits a unique violation (which also aborts the Postgres transaction). `INSERT ... ON CONFLICT DO NOTHING` does it atomically in the DB and returns the affected row count: 1 = newly joined, 0 = already a member. No exception, so join is idempotent even under concurrency. Same idea for leave: `DELETE` returns 0 or 1 and both map to 204.
+
+## JPQL DTO projection vs entity graph
+`@EntityGraph` (rooms) still loads full entities, just avoiding N+1 by joining. For the members list we only need 3 values, so `select new MemberResponse(u.id, u.username, m.joinedAt) ...` reads exactly those columns (verified in the SQL log: `select u.id, u.username, rm.joined_at from room_members rm join users u ...`) with no entities to hydrate or lazy-load. Use projections for read-only views, entity graphs when you need managed entities.
+
+## Catch-and-translate vs catch-and-continue in transactions
+Once a statement fails in PostgreSQL, the whole transaction is aborted ("commands ignored until end of transaction block"), and Spring marks it rollback-only. Catching the exception and *translating* it (DuplicateRoomException) is safe: we stop and roll back. Catching it and *continuing* to do more work on the same transaction is not. That is why `RoomService.create` can now be `@Transactional` (room + creator membership atomically) while still mapping the duplicate-name violation; the failed flush happens inside the try, and nothing else is attempted after it.
+
+## ExecutorService + CountDownLatch
+To test races, N threads must start at the same instant, not as they are submitted. Each task counts down a `ready` latch then blocks on a `start` latch; the test thread waits for `ready`, then releases `start` once. `Future.get()` rethrows any task exception, so "no exceptions" is asserted for free. Then assert the DB end state (exactly one row), not just the responses.

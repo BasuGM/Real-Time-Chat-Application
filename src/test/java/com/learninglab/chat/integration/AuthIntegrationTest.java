@@ -1,7 +1,16 @@
 package com.learninglab.chat.integration;
 
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import com.learninglab.chat.config.JwtConfig;
+import com.learninglab.chat.config.JwtProperties;
+import com.learninglab.chat.entity.User;
 import com.learninglab.chat.repository.UserRepository;
+import com.learninglab.chat.service.JwtService;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +24,9 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -133,5 +145,91 @@ class AuthIntegrationTest {
     @Test
     void registerStaysPublic() throws Exception {
         register("bob", "bob@example.com", "secret123").andExpect(status().isCreated());
+    }
+
+    // ---- Milestone 3: token validation on GET /api/users/me ----
+
+    @Autowired
+    JwtProperties jwtProperties;
+
+    private String registerAndLogin() throws Exception {
+        register("alice", "alice@example.com", "secret123").andExpect(status().isCreated());
+        String json = login("alice@example.com", "secret123").andReturn().getResponse().getContentAsString();
+        return com.jayway.jsonpath.JsonPath.read(json, "$.accessToken");
+    }
+
+    private ResultActions me(String token) throws Exception {
+        var req = get("/api/users/me");
+        if (token != null) {
+            req = req.header("Authorization", "Bearer " + token);
+        }
+        return mockMvc.perform(req);
+    }
+
+    private ResultActions assertInvalidToken(ResultActions result) throws Exception {
+        return result.andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate", containsString("invalid_token")))
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.detail").value("Invalid or expired token"));
+    }
+
+    private String tokenWith(String secret, String issuer, Clock clock) {
+        JwtProperties props = new JwtProperties(secret, jwtProperties.ttl(), issuer);
+        User user = new User("alice", "alice@example.com", "x");
+        ReflectionTestUtils.setField(user, "id", userRepository.findAll().get(0).getId());
+        return new JwtService(new JwtConfig().jwtEncoder(props), props, clock).issue(user);
+    }
+
+    @Test
+    void meWithValidTokenReturnsCurrentUser() throws Exception {
+        String token = registerAndLogin();
+
+        me(token).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(userRepository.findAll().get(0).getId().toString()))
+                .andExpect(jsonPath("$.username").value("alice"))
+                .andExpect(jsonPath("$.email").value("alice@example.com"));
+    }
+
+    @Test
+    void meWithoutTokenReturns401() throws Exception {
+        me(null).andExpect(status().isUnauthorized())
+                .andExpect(header().exists("WWW-Authenticate"))
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.detail").value("Authentication required"));
+    }
+
+    @Test
+    void meWithTamperedPayloadReturns401() throws Exception {
+        String token = registerAndLogin();
+        String[] parts = token.split("\\.");
+        char c = parts[1].charAt(10);
+        parts[1] = parts[1].substring(0, 10) + (c == 'A' ? 'B' : 'A') + parts[1].substring(11);
+
+        assertInvalidToken(me(String.join(".", parts)));
+    }
+
+    @Test
+    void meWithTokenSignedByOtherSecretReturns401() throws Exception {
+        registerAndLogin();
+        String token = tokenWith("a-completely-different-secret-0123456789", jwtProperties.issuer(), Clock.systemUTC());
+
+        assertInvalidToken(me(token));
+    }
+
+    @Test
+    void meWithWrongIssuerReturns401() throws Exception {
+        registerAndLogin();
+        String token = tokenWith(jwtProperties.secret(), "someone-else", Clock.systemUTC());
+
+        assertInvalidToken(me(token));
+    }
+
+    @Test
+    void meWithExpiredTokenReturns401() throws Exception {
+        registerAndLogin();
+        Clock past = Clock.fixed(Instant.now().minus(Duration.ofDays(1)), ZoneOffset.UTC);
+        String token = tokenWith(jwtProperties.secret(), jwtProperties.issuer(), past);
+
+        assertInvalidToken(me(token));
     }
 }

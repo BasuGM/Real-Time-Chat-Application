@@ -1,6 +1,6 @@
 # Chat App
 
-Real-time chat backend (Spring Boot 4.2, Java 21, PostgreSQL). Milestone 2: registration + login (JWT issuing).
+Real-time chat backend (Spring Boot 4.2, Java 21, PostgreSQL). Milestone 3: registration, login (JWT issuing) and JWT-protected endpoints (`GET /api/users/me`).
 
 ## Run
 
@@ -19,7 +19,13 @@ curl -X POST localhost:8080/api/auth/login -H 'Content-Type: application/json' \
   -d '{"email":"alice@example.com","password":"secret123"}'
 ```
 
-All other endpoints require authentication (token validation arrives in M3, so they currently return 401).
+Current user (requires the token from login):
+
+```bash
+curl localhost:8080/api/users/me -H "Authorization: Bearer $TOKEN"
+```
+
+All other endpoints require a valid Bearer token. In Swagger UI click **Authorize** and paste the token (no `Bearer ` prefix). Request/response and error formats: [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 ## Config (env vars)
 

@@ -26,3 +26,15 @@ STATELESS means no HttpSession: every request must carry its own credentials (th
 
 ## Timing-safe login
 If an unknown email returned instantly while a known one ran BCrypt (~100ms), response time would reveal which emails are registered. For unknown emails we still run `matches` against a dummy BCrypt hash, and both failure paths throw the same exception with the same message ("Invalid email or password").
+
+## BearerTokenAuthenticationFilter
+`oauth2ResourceServer(jwt)` adds this filter. It reads `Authorization: Bearer <token>`, asks the `JwtDecoder` to verify signature + claims, and on success stores an authenticated `JwtAuthenticationToken` in the `SecurityContext`. No header means it does nothing and the request continues unauthenticated; authorization then rejects it. It runs for *every* request, including `permitAll` paths, so a malformed Bearer header on `/api/auth/login` is rejected with 401 before the controller is reached.
+
+## SecurityContextHolder is a ThreadLocal
+The context is bound to the current request thread (and cleared at the end of the request), which is why stateless works: each request re-authenticates from its token. `@AuthenticationPrincipal Jwt jwt` reads from it. Work handed to other threads does not see it unless propagated.
+
+## Why filter errors bypass @RestControllerAdvice
+`@RestControllerAdvice` only handles exceptions thrown inside Spring MVC's `DispatcherServlet`. Security filters run earlier in the servlet filter chain, so 401/403 are produced by the `AuthenticationEntryPoint` / `AccessDeniedHandler` instead. Ours write the `ProblemDetail` JSON by hand to keep the same error shape. The 401 entry point first delegates to Spring's `BearerTokenAuthenticationEntryPoint` so `WWW-Authenticate: Bearer error="invalid_token"` is set.
+
+## Issuer validation
+A valid signature only proves the token was signed with our secret. Default validation checks `exp`/`nbf`; `JwtValidators.createDefaultWithIssuer` adds an `iss` check so tokens minted for another service/environment sharing the key are rejected. A deleted user with a still-valid token passes the filter and gets 404 from `/me`.

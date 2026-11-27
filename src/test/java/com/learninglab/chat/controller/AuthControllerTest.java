@@ -1,5 +1,8 @@
 package com.learninglab.chat.controller;
 
+import com.learninglab.chat.config.JwtConfig;
+import com.learninglab.chat.config.ProblemDetailAccessDeniedHandler;
+import com.learninglab.chat.config.ProblemDetailAuthenticationEntryPoint;
 import com.learninglab.chat.config.SecurityConfig;
 import com.learninglab.chat.dto.TokenResponse;
 import com.learninglab.chat.dto.UserResponse;
@@ -28,7 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(AuthController.class)
-@Import({GlobalExceptionHandler.class, SecurityConfig.class})
+@Import({GlobalExceptionHandler.class, SecurityConfig.class, JwtConfig.class,
+        ProblemDetailAuthenticationEntryPoint.class, ProblemDetailAccessDeniedHandler.class})
 class AuthControllerTest {
 
     @Autowired

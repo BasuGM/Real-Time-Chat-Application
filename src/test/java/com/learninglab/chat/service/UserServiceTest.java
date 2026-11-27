@@ -4,6 +4,7 @@ import com.learninglab.chat.dto.RegisterRequest;
 import com.learninglab.chat.dto.UserResponse;
 import com.learninglab.chat.entity.User;
 import com.learninglab.chat.exception.DuplicateUserException;
+import com.learninglab.chat.exception.UserNotFoundException;
 import com.learninglab.chat.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,6 +13,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -79,5 +84,27 @@ class UserServiceTest {
         assertThatThrownBy(() -> service().register(new RegisterRequest("alice", "a@x.com", "secret123")))
                 .isInstanceOf(DuplicateUserException.class)
                 .hasMessageContaining("Email");
+    }
+
+    @Test
+    void getByIdReturnsUser() {
+        UUID id = UUID.randomUUID();
+        User user = new User("alice", "a@x.com", "hash");
+        ReflectionTestUtils.setField(user, "id", id);
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+
+        UserResponse response = service().getById(id);
+
+        assertThat(response.id()).isEqualTo(id);
+        assertThat(response.username()).isEqualTo("alice");
+        assertThat(response.email()).isEqualTo("a@x.com");
+    }
+
+    @Test
+    void getByIdThrowsWhenMissing() {
+        UUID id = UUID.randomUUID();
+        when(userRepository.findById(id)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service().getById(id)).isInstanceOf(UserNotFoundException.class);
     }
 }

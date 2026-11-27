@@ -4,12 +4,14 @@ import com.learninglab.chat.dto.RegisterRequest;
 import com.learninglab.chat.dto.UserResponse;
 import com.learninglab.chat.entity.User;
 import com.learninglab.chat.exception.DuplicateUserException;
+import com.learninglab.chat.exception.UserNotFoundException;
 import com.learninglab.chat.repository.UserRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.Locale;
+import java.util.UUID;
 
 @Service
 public class UserService {
@@ -36,6 +38,10 @@ public class UserService {
         } catch (DataIntegrityViolationException e) {
             throw toDuplicateException(e);
         }
+    }
+
+    public UserResponse getById(UUID id) {
+        return userRepository.findById(id).map(UserResponse::from).orElseThrow(UserNotFoundException::new);
     }
 
     private DuplicateUserException toDuplicateException(DataIntegrityViolationException e) {

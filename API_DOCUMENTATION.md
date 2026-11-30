@@ -42,11 +42,68 @@ The creator of a room is automatically a member. `MemberResponse`: `{userId, use
 |---|---|---|
 | SUBSCRIBE | `/topic/rooms/{roomId}` | caller must be a member of the room |
 | SUBSCRIBE | `/topic/rooms/{roomId}/events` | caller must be a member of the room |
-| SEND | `/app/**` | allowed through (no handlers exist until M7) |
+| SUBSCRIBE | `/user/queue/errors` | any authenticated user (private error queue, no membership check) |
+| SEND | `/app/chat/{roomId}` | send a message (see below) |
+| SEND | other `/app/**` | passes the interceptor, but no handler exists |
 | SEND | anything else, e.g. `/topic/...` | rejected: clients cannot publish to topics directly |
 
-- **Errors:** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated only at CONNECT; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
+- **Interceptor errors (fatal):** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated only at CONNECT; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
 - Heartbeats: 10 s in both directions.
+
+### Sending and receiving messages (M7)
+
+Send to `/app/chat/{roomId}` with a JSON body; the sender must be a member of the room.
+
+```json
+{"content": "hello"}
+```
+`content` is required, not blank, at most 2000 characters; it is trimmed server-side. The message is persisted, then broadcast to everyone subscribed to `/topic/rooms/{roomId}` (including the sender):
+
+```json
+{"id":"86b1e946-429c-4f97-96cf-829e4fd9c6d8","seq":1,"roomId":"2edeb267-386c-4abf-9726-16f197f5b901",
+ "sender":{"id":"06f4068b-3c02-47b4-8dcf-aa66bdf29526","username":"bob"},
+ "content":"hello","createdAt":"2026-11-27T18:17:02.307619Z"}
+```
+`seq` is a global, strictly increasing number assigned by the database: order messages by `seq`, not `createdAt`. Timestamps are ISO-8601 UTC strings. Messages from one session are processed and delivered in the order sent.
+
+**Join/leave events** on `/topic/rooms/{roomId}/events`, sent only when membership really changes (not for repeat joins, leaves by non-members, or the creator's auto-join on room create):
+
+```json
+{"type":"JOINED","roomId":"319d8132-333e-47bf-92fd-1c1df08f898d","user":{"id":"0410d7e2-f55b-483e-b69e-4428fb2bb232","username":"bob"},"at":"2026-11-27T18:17:09.390430Z"}
+```
+`type` is `JOINED` or `LEFT`. Events are sent after the change has committed.
+
+**Errors from sending** are delivered privately to the sender's `/user/queue/errors` (subscribe to it after CONNECT). They are **non-fatal**: the connection stays open.
+
+```json
+{"type":"FORBIDDEN","detail":"You are not a member of this room"}
+```
+
+| type | when | detail |
+|---|---|---|
+| `VALIDATION` | blank or >2000-char content, missing body | e.g. `content: must not be blank` (several joined by `; `) |
+| `FORBIDDEN` | not a member of the room | `You are not a member of this room` |
+| `NOT_FOUND` | room does not exist | `Room not found` |
+| `INTERNAL` | anything unexpected (logged server-side) | `Internal error` |
+
+**Fatal vs non-fatal:** problems caught by the interceptor (bad/missing token, unknown destination, subscribing to a room you are not in, SEND outside `/app/`) produce a STOMP `ERROR` frame and the server closes the socket. Problems inside the message handler (above table) are non-fatal `WsError`s on `/user/queue/errors`. Subscribe to the error queue *before* sending, or you can miss the error.
+
+```js
+import { Client } from '@stomp/stompjs';
+
+const client = new Client({
+  brokerURL: 'ws://localhost:8080/ws',
+  connectHeaders: { Authorization: `Bearer ${accessToken}` },
+  onConnect: () => {
+    client.subscribe('/user/queue/errors', (f) => console.warn('send failed:', JSON.parse(f.body)));
+    client.subscribe(`/topic/rooms/${roomId}`, (f) => console.log('message:', JSON.parse(f.body)));
+    client.subscribe(`/topic/rooms/${roomId}/events`, (f) => console.log('event:', JSON.parse(f.body)));
+    client.publish({ destination: `/app/chat/${roomId}`, body: JSON.stringify({ content: 'hello' }) });
+  },
+  onStompError: (frame) => console.error('rejected (fatal):', frame.headers['message']),
+});
+client.activate();
+```
 
 ```js
 import { Client } from '@stomp/stompjs';

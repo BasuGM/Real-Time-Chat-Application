@@ -95,3 +95,30 @@ STOMP heartbeats (10 s each way here) are tiny keep-alive frames so each side no
 
 ## What a rejected frame does
 An exception thrown in `preSend` makes Spring send a STOMP `ERROR` frame with the exception message, and (observed in `WebSocketIntegrationTest`) the server then closes the whole WebSocket. The client sees `ERROR` followed by a connection-lost event, so it must reconnect.
+
+## @MessageMapping and @SendTo
+`@MessageMapping("/chat/{roomId}")` is the STOMP analogue of `@PostMapping`: it matches SEND frames to `/app/chat/...` (the `/app` prefix is stripped). `@SendTo("/topic/rooms/{roomId}")` publishes the return value to that topic; `{roomId}` placeholders are filled from the same destination variables. `@Valid @Payload` works with Boot's auto-configured validator (verified by the blank/too-long tests) and throws the messaging `MethodArgumentNotValidException`.
+
+## Broadcast after commit
+The service is `@Transactional`; the controller is not. The controller's return value is broadcast only after the service returned, i.e. after commit, so subscribers never see rolled-back data. Doing the broadcast inside the transaction would leak uncommitted messages.
+
+## @TransactionalEventListener
+Publishing `RoomMembershipChanged` inside the transaction and handling it with `@TransactionalEventListener(AFTER_COMMIT)` ties the side effect (a WebSocket push) to a successful commit. The listener runs after commit, so it must not rely on the transaction (no more DB writes in it). Publish only when something changed (`newlyJoined`/`wasMember`) so retries do not spam events.
+
+## User destinations and @SendToUser
+A client subscribes to `/user/queue/errors`; Spring rewrites it to a session-specific destination, and `convertAndSendToUser(name, "/queue/errors", ...)` / `@SendToUser` target it. The user name is `Principal.getName()` (our user id). `@SendToUser(broadcast = false)` sends only to the originating session, not all sessions of that user. The simple broker must be enabled for `/queue` too.
+
+## @MessageExceptionHandler
+In a `@ControllerAdvice`, it maps exceptions thrown from `@MessageMapping` methods to a reply (here a private `WsError`). The WebSocket stays open. Specific handlers win over the `Exception` catch-all, which logs and returns a generic `INTERNAL`.
+
+## Fatal interceptor errors vs handler errors
+Exceptions thrown by the `ChannelInterceptor` (bad token, forbidden SUBSCRIBE) bypass `@MessageExceptionHandler` and become a STOMP `ERROR` frame that closes the connection. Exceptions inside the controller/service are recoverable. Hence: authentication/authorization of the channel is fatal, business errors are not.
+
+## Preserve receive/publish order
+By default inbound frames are handled on a thread pool, so two frames from one session can be processed concurrently and finish out of order. `setPreserveReceiveOrder(true)` would make each session's frames be processed in sequence; `setPreservePublishOrder(true)` does the same for delivery to subscribers (enabled). **We could not enable receive order:** in Spring 7.1 it wraps the inbound channel in `OrderedMessageChannelDecorator`, whose `sendNextMessage` does `catch (Throwable)` + log, so an exception thrown from `StompAuthInterceptor.preSend` never reaches `StompSubProtocolHandler`: no ERROR frame, no close, the client just hangs (existing `WebSocketIntegrationTest` hung). Enabling it needs a different way to reject frames (e.g. send the ERROR frame explicitly). Observation: with receive order forced off, the 50-message ordering test still passed in 5/5 runs here, so that test does not reliably prove the setting is needed (races are timing dependent); the setting is a guarantee, not something the test can demonstrate.
+
+## Identity seq
+`GENERATED ALWAYS AS IDENTITY` hands out increasing numbers independent of the clock; use it as the order key. Hibernate must not write it (`insertable=false`) and reads it back with `@Generated(event = INSERT)` (RETURNING on PostgreSQL). Because the id is a client-generated UUID, the INSERT is deferred until flush, so the service uses `saveAndFlush`. Gaps are normal (rollbacks).
+
+## The simple broker sends no RECEIPT
+Subscribing with a `receipt` header never gets a RECEIPT from the in-memory broker, so tests cannot wait for it. The integration test publishes probe messages until the subscription delivers one.

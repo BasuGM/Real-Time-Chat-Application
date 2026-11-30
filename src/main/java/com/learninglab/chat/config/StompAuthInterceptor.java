@@ -32,6 +32,8 @@ public class StompAuthInterceptor implements ChannelInterceptor {
     private static final Pattern ROOM_TOPIC =
             Pattern.compile("^/topic/rooms/([0-9a-fA-F-]{36})(/events)?$");
 
+    private static final String USER_ERRORS = "/user/queue/errors";
+
     private final JwtDecoder jwtDecoder;
     private final MembershipService membershipService;
 
@@ -52,6 +54,9 @@ public class StompAuthInterceptor implements ChannelInterceptor {
             return message;
         }
         Principal user = accessor.getUser();
+        if (user == null && StompCommand.DISCONNECT.equals(command)) {
+            return message; // nothing to authorize on the way out; avoid a noisy WARN
+        }
         if (user == null) {
             throw reject("Authentication required", null, command);
         }
@@ -83,6 +88,9 @@ public class StompAuthInterceptor implements ChannelInterceptor {
 
     private void checkSubscribe(StompHeaderAccessor accessor, String userId) {
         String destination = accessor.getDestination();
+        if (USER_ERRORS.equals(destination)) {
+            return; // every authenticated user may listen to their own private error queue
+        }
         Matcher m = destination == null ? null : ROOM_TOPIC.matcher(destination);
         if (m == null || !m.matches()) {
             throw reject("Unknown destination", userId, StompCommand.SUBSCRIBE);

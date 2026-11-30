@@ -7,7 +7,7 @@
 3. **Spring Security integration (protected endpoints, `GET /api/users/me`)** — DONE
 4. **Chat rooms (create / list / details)** — DONE
 5. **Room membership (join / leave / list participants; creator auto-joins)** — DONE
-6. **WebSocket + STOMP + JWT on CONNECT** — IN PROGRESS
-7. Live messaging (persist + broadcast + join/leave events)
+6. **WebSocket + STOMP + JWT on CONNECT** — DONE
+7. **Live messaging (persist + broadcast + join/leave events, private errors)** — IN PROGRESS
 8. Message history pagination
 9. Hardening (concurrency / ordering / reconnection / authorization tests, Docker, deferred fixes)

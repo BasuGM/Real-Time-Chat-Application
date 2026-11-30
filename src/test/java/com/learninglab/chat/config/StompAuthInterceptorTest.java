@@ -179,4 +179,29 @@ class StompAuthInterceptorTest {
         assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SEND, "/app/x", null, null), null))
                 .hasMessage("Authentication required");
     }
+
+    @Test
+    void subscribeToOwnErrorQueueIsAllowedWithoutMembershipCheck() {
+        Message<?> in = frame(StompCommand.SUBSCRIBE, "/user/queue/errors", null, user());
+        assertThat(interceptor.preSend(in, null)).isSameAs(in);
+        verify(membership, never()).isMember(any(), any());
+    }
+
+    @Test
+    void subscribeToErrorQueueWithoutUserIsRejected() {
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, "/user/queue/errors", null, null), null))
+                .hasMessage("Authentication required");
+    }
+
+    @Test
+    void subscribeToOtherUserQueuesIsRejected() {
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SUBSCRIBE, "/user/queue/other", null, user()), null))
+                .hasMessage("Unknown destination");
+    }
+
+    @Test
+    void disconnectWithoutUserIsAllowed() {
+        Message<?> in = frame(StompCommand.DISCONNECT, null, null, null);
+        assertThat(interceptor.preSend(in, null)).isSameAs(in);
+    }
 }

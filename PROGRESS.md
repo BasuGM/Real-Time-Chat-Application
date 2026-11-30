@@ -12,5 +12,18 @@
 8. **Message history pagination (REST, keyset cursor on `seq`)** — DONE
 9. Hardening, split into:
    - **9a. Deferred fixes** (case-insensitive usernames, `ResponseEntityExceptionHandler`, token expiry on open STOMP sessions) — DONE
-   - **9b.** Reconnect gap-fill (`?after=`), outbound cutoff of stale/expired listeners, multi-sender ordering test — IN PROGRESS
-   - **9c.** Authorization tests, Docker — TODO
+   - **9b.** Reconnect gap-fill (`?after=`), outbound cutoff of stale/expired listeners, multi-sender ordering test — DONE
+   - **9c.** Docker (multi-stage image, compose with health checks), Actuator health + graceful shutdown, live smoke test (`tools/stomp-demo`), JaCoCo, final docs — DONE
+
+## Status: all milestones complete
+
+Total: **171 tests**, 0 failures (`./mvnw verify`). JaCoCo: 94.4% lines / 85.8% branches overall; `service` package 99.2% / 91.7%.
+
+| Area | Tests |
+|---|---|
+| Controllers (Auth 14, Message 14, Room 17, User 3) | 48 |
+| Services (Auth 3, Jwt 3, Membership 10, Message 12, Room 5, User 6) | 39 |
+| STOMP/WebSocket units (StompAuthInterceptor 22, OutboundAccessInterceptor 6, RoomMembershipCache 3, StompSessionRegistry 1) | 32 |
+| Integration, Testcontainers (Auth 17, Membership 7, Room 6, WebSocket 7, ChatMessaging 6, MessageHistory 3, ReconnectAndOrdering 6) | 52 |
+
+Plus the live smoke test `tools/stomp-demo/smoke.mjs` against the Docker containers (not part of `mvnw test`).

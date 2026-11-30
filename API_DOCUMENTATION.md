@@ -6,6 +6,7 @@ Base URL `http://localhost:8080`. JSON everywhere. Interactive docs: `/swagger-u
 |---|---|---|---|
 | POST | `/api/auth/register` | none | 201 `{id, username, email, createdAt}` |
 | POST | `/api/auth/login` | none | 200 `{accessToken, tokenType: "Bearer", expiresIn}` |
+| GET | `/actuator/health` | none | 200 `{"groups":["liveness","readiness"],"status":"UP"}` (status only, no details) |
 | GET | `/api/users/me` | Bearer JWT | 200 `{id, username, email, createdAt}` |
 | POST | `/api/rooms` | Bearer JWT | 201 `RoomResponse` + `Location: /api/rooms/{id}` |
 | GET | `/api/rooms` | Bearer JWT | 200 `PagedResponse<RoomResponse>` |

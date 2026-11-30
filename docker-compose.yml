@@ -16,5 +16,28 @@ services:
       timeout: 5s
       retries: 10
 
+  app:
+    build: .
+    container_name: chat-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/chat
+      DB_USERNAME: ${DB_USERNAME:-chat}
+      DB_PASSWORD: ${DB_PASSWORD:-chat}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_TTL: ${JWT_TTL:-1h}
+      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-http://localhost:*}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    healthcheck:
+      # the JRE image has no curl/wget; use bash's /dev/tcp (CMD-SHELL would run under dash)
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
 volumes:
   chat-pgdata:

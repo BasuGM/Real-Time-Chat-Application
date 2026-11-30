@@ -1,5 +1,9 @@
 # Real-Time Chat Application — Project Overview
 
+## Status
+
+**Complete (milestones 1-9).** All features in section 2 are implemented except those listed under "Exclude Initially". 171 automated tests (94% line coverage), a Docker image and compose stack, and an end-to-end smoke test (`tools/stomp-demo`). See [PROGRESS.md](PROGRESS.md) for the milestone list, [README.md](README.md) to run it and [ARCHITECTURE.md](ARCHITECTURE.md) for limitations and next steps.
+
 ## 1. Objective
 
 Build a backend application using **Java and Spring Boot** that allows multiple users to communicate in real time through chat rooms.

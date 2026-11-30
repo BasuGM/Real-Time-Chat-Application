@@ -1,0 +1,13 @@
+{
+  "name": "stomp-demo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end smoke test for the chat backend (REST + STOMP over WebSocket)",
+  "engines": { "node": ">=20" },
+  "scripts": { "smoke": "node smoke.mjs" },
+  "dependencies": {
+    "@stomp/stompjs": "^7.0.0",
+    "ws": "^8.18.0"
+  }
+}

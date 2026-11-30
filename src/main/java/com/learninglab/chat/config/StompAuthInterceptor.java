@@ -1,6 +1,7 @@
 package com.learninglab.chat.config;
 
 import com.learninglab.chat.service.MembershipService;
+import com.learninglab.chat.websocket.StompSessionRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.Message;
@@ -42,8 +43,11 @@ public class StompAuthInterceptor implements ChannelInterceptor {
 
     private final MembershipService membershipService;
     private final Clock clock;
+    private final StompSessionRegistry sessionRegistry;
 
-    public StompAuthInterceptor(JwtDecoder jwtDecoder, MembershipService membershipService, Clock clock) {
+    public StompAuthInterceptor(JwtDecoder jwtDecoder, MembershipService membershipService, Clock clock,
+                                StompSessionRegistry sessionRegistry) {
+        this.sessionRegistry = sessionRegistry;
         this.jwtDecoder = jwtDecoder;
         this.membershipService = membershipService;
         this.clock = clock;
@@ -93,6 +97,12 @@ public class StompAuthInterceptor implements ChannelInterceptor {
             Map<String, Object> attrs = accessor.getSessionAttributes();
             if (attrs != null && jwt.getExpiresAt() != null) {
                 attrs.put(EXPIRES_AT_ATTR, jwt.getExpiresAt());
+            }
+            // Registered here (not on SessionConnectedEvent) because the Jwt is already in hand, the entry exists
+            // before CONNECTED reaches the client (so before any SUBSCRIBE or MESSAGE), and a rejected CONNECT
+            // never gets this far. Removal is on SessionDisconnectEvent (StompSessionRegistry).
+            if (accessor.getSessionId() != null && jwt.getExpiresAt() != null) {
+                sessionRegistry.register(accessor.getSessionId(), UUID.fromString(auth.getName()), jwt.getExpiresAt());
             }
             log.info("STOMP CONNECT accepted for user {}", auth.getName());
         } catch (JwtException e) {

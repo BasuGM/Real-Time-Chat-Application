@@ -58,8 +58,8 @@ class MessageControllerTest {
 
     @Test
     void returnsPageShapeAndDefaultsLimitTo50() throws Exception {
-        when(messageService.history(roomId, userId, null, 50))
-                .thenReturn(new MessagePage(List.of(msg(4), msg(5)), 4L, true));
+        when(messageService.history(roomId, userId, null, null, 50))
+                .thenReturn(new MessagePage(List.of(msg(4), msg(5)), 4L, null, true));
 
         mockMvc.perform(get(url).with(auth()))
                 .andExpect(status().isOk())
@@ -73,14 +73,14 @@ class MessageControllerTest {
 
     @Test
     void passesBeforeAndLimitThrough() throws Exception {
-        when(messageService.history(roomId, userId, 10L, 5)).thenReturn(new MessagePage(List.of(), null, false));
+        when(messageService.history(roomId, userId, 10L, null, 5)).thenReturn(new MessagePage(List.of(), null, null, false));
 
         mockMvc.perform(get(url + "?before=10&limit=5").with(auth()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.messages").isEmpty())
                 .andExpect(jsonPath("$.nextBefore").doesNotExist())
                 .andExpect(jsonPath("$.hasMore").value(false));
-        verify(messageService).history(roomId, userId, 10L, 5);
+        verify(messageService).history(roomId, userId, 10L, null, 5);
     }
 
     @ParameterizedTest
@@ -93,15 +93,51 @@ class MessageControllerTest {
     }
 
     @Test
+    void afterModeReturnsNextAfterAndPassesParam() throws Exception {
+        when(messageService.history(roomId, userId, null, 7L, 50))
+                .thenReturn(new MessagePage(List.of(msg(8), msg(9)), null, 9L, false));
+
+        mockMvc.perform(get(url + "?after=7").with(auth()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages[0].seq").value(8))
+                .andExpect(jsonPath("$.nextAfter").value(9))
+                .andExpect(jsonPath("$.nextBefore").doesNotExist())
+                .andExpect(jsonPath("$.hasMore").value(false));
+    }
+
+    @Test
+    void afterZeroIsAllowed() throws Exception {
+        when(messageService.history(roomId, userId, null, 0L, 50))
+                .thenReturn(new MessagePage(List.of(), null, null, false));
+        mockMvc.perform(get(url + "?after=0").with(auth())).andExpect(status().isOk());
+    }
+
+    @Test
+    void negativeAfterReturns400() throws Exception {
+        mockMvc.perform(get(url + "?after=-1").with(auth()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.after").exists());
+        verifyNoInteractions(messageService);
+    }
+
+    @Test
+    void beforeAndAfterTogetherReturn400() throws Exception {
+        mockMvc.perform(get(url + "?before=5&after=2").with(auth()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("'before' and 'after' cannot be combined"));
+        verifyNoInteractions(messageService);
+    }
+
+    @Test
     void nonMemberReturns403() throws Exception {
-        when(messageService.history(any(), any(), any(), anyInt())).thenThrow(new NotRoomMemberException());
+        when(messageService.history(any(), any(), any(), any(), anyInt())).thenThrow(new NotRoomMemberException());
 
         mockMvc.perform(get(url).with(auth())).andExpect(status().isForbidden());
     }
 
     @Test
     void missingRoomReturns404() throws Exception {
-        when(messageService.history(any(), any(), any(), anyInt())).thenThrow(new RoomNotFoundException());
+        when(messageService.history(any(), any(), any(), any(), anyInt())).thenThrow(new RoomNotFoundException());
 
         mockMvc.perform(get(url).with(auth())).andExpect(status().isNotFound());
     }

@@ -121,11 +121,45 @@ class MessageServiceTest {
     }
 
     @Test
+    void afterModeIsAscendingWithNextAfterAndHasMore() {
+        asMember();
+        when(messageRepository.findAfter(eq(roomId), eq(10L), any(Limit.class)))
+                .thenReturn(List.of(row(11), row(12), row(13), row(14))); // limit 3 + 1 extra
+
+        MessagePage page = service.history(roomId, senderId, null, 10L, 3);
+
+        assertThat(page.messages()).extracting(ChatMessageResponse::seq).containsExactly(11L, 12L, 13L);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextAfter()).isEqualTo(13L);
+        assertThat(page.nextBefore()).isNull();
+    }
+
+    @Test
+    void afterModeWithNothingNewIsEmptyWithNullCursors() {
+        asMember();
+        when(messageRepository.findAfter(eq(roomId), eq(99L), any(Limit.class))).thenReturn(List.of());
+
+        MessagePage page = service.history(roomId, senderId, null, 99L, 50);
+
+        assertThat(page.messages()).isEmpty();
+        assertThat(page.hasMore()).isFalse();
+        assertThat(page.nextAfter()).isNull();
+        assertThat(page.nextBefore()).isNull();
+    }
+
+    @Test
+    void afterModeRejectsNonMember() {
+        when(roomRepository.existsById(roomId)).thenReturn(true);
+        assertThatThrownBy(() -> service.history(roomId, senderId, null, 1L, 50))
+                .isInstanceOf(NotRoomMemberException.class);
+    }
+
+    @Test
     void historyHasMoreWhenExtraRowReturnedAndDropsIt() {
         asMember();
         when(messageRepository.findNewest(roomId, Limit.of(4))).thenReturn(rowsDesc(10, 4)); // limit 3 + 1
 
-        MessagePage page = service.history(roomId, senderId, null, 3);
+        MessagePage page = service.history(roomId, senderId, null, null, 3);
 
         assertThat(page.hasMore()).isTrue();
         assertThat(page.messages()).extracting(ChatMessageResponse::seq).containsExactly(8L, 9L, 10L);
@@ -136,7 +170,7 @@ class MessageServiceTest {
         asMember();
         when(messageRepository.findNewest(roomId, Limit.of(4))).thenReturn(rowsDesc(10, 3)); // exactly limit
 
-        MessagePage page = service.history(roomId, senderId, null, 3);
+        MessagePage page = service.history(roomId, senderId, null, null, 3);
 
         assertThat(page.hasMore()).isFalse();
         assertThat(page.messages()).hasSize(3);
@@ -147,7 +181,7 @@ class MessageServiceTest {
         asMember();
         when(messageRepository.findBefore(eq(roomId), eq(50L), eq(Limit.of(4)))).thenReturn(rowsDesc(49, 4));
 
-        MessagePage page = service.history(roomId, senderId, 50L, 3);
+        MessagePage page = service.history(roomId, senderId, 50L, null, 3);
 
         assertThat(page.messages()).extracting(ChatMessageResponse::seq).containsExactly(47L, 48L, 49L);
         assertThat(page.nextBefore()).isEqualTo(47L);
@@ -164,7 +198,7 @@ class MessageServiceTest {
         asMember();
         when(messageRepository.findNewest(roomId, Limit.of(51))).thenReturn(List.of());
 
-        MessagePage page = service.history(roomId, senderId, null, 50);
+        MessagePage page = service.history(roomId, senderId, null, null, 50);
 
         assertThat(page.messages()).isEmpty();
         assertThat(page.nextBefore()).isNull();
@@ -176,7 +210,7 @@ class MessageServiceTest {
         when(roomRepository.existsById(roomId)).thenReturn(true);
         when(memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)).thenReturn(false);
 
-        assertThatThrownBy(() -> service.history(roomId, senderId, null, 50))
+        assertThatThrownBy(() -> service.history(roomId, senderId, null, null, 50))
                 .isInstanceOf(NotRoomMemberException.class);
         verify(messageRepository, never()).findNewest(any(), any());
     }
@@ -185,7 +219,7 @@ class MessageServiceTest {
     void historyRejectsMissingRoom() {
         when(roomRepository.existsById(roomId)).thenReturn(false);
 
-        assertThatThrownBy(() -> service.history(roomId, senderId, null, 50))
+        assertThatThrownBy(() -> service.history(roomId, senderId, null, null, 50))
                 .isInstanceOf(RoomNotFoundException.class);
         verify(messageRepository, never()).findNewest(any(), any());
     }

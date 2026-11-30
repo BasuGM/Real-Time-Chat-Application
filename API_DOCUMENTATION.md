@@ -33,21 +33,27 @@ The creator of a room is automatically a member. `MemberResponse`: `{userId, use
 - All three return 404 `Room not found` for an unknown room.
 
 ## Message history
-`GET /api/rooms/{roomId}/messages?before={seq}&limit={n}`. Members only (Bearer token required).
+`GET /api/rooms/{roomId}/messages?before={seq}&limit={n}` or `?after={seq}&limit={n}`. Members only (Bearer token required).
 
 | Param | Default | Rules |
 |---|---|---|
 | `before` | absent = start from the newest message | optional, integer >= 1; returns messages with `seq` strictly lower |
+| `after` | absent | optional, integer >= 0; returns messages with `seq` strictly higher, **oldest first**, for catching up after a disconnect. Cannot be combined with `before` (400 `'before' and 'after' cannot be combined`) |
 | `limit` | 50 | integer 1-100 |
 
-Response `MessagePage`: `{messages: [ChatMessageResponse], nextBefore, hasMore}`.
+Response `MessagePage`: `{messages: [ChatMessageResponse], nextBefore, nextAfter, hasMore}`.
 - `messages` are **oldest first** within the page, so a client can render them as-is. `ChatMessageResponse` is the same shape as the STOMP broadcast: `{id, seq, roomId, sender: {id, username}, content, createdAt}`.
 - `nextBefore` is the `seq` of the oldest message in this page (`null` when the page is empty). Pass it as `before` to get the next older page.
-- `hasMore` is `true` when older messages exist beyond this page.
+- `nextAfter` is the `seq` of the newest message in an `after`-mode page; `null` in default/before mode and for an empty page. Likewise `nextBefore` is `null` in `after` mode. An empty `after` page means "caught up": keep your old cursor.
+- `hasMore` is `true` when older messages exist beyond this page (default/before mode) or newer ones exist (`after` mode).
 
 **Scrolling up:** call without `before` for the latest page; prepend it to the view. While `hasMore`, call again with `before=<nextBefore of the last page>` and prepend the result. Stop when `hasMore` is `false`. Live messages arriving over STOMP carry their own `seq`, so they never disturb the cursor: pages are anchored to a message, not to a position.
 
-Errors: 400 `Validation failed` with `errors.limit` / `errors.before` for out-of-range values, or `Invalid value for parameter 'before'` (+ `errors`) when not a number; 401 no/invalid token; 403 `You are not a member of this room`; 404 `Room not found`.
+**Reconnect recipe (gap-fill):** remember the highest `seq` you have seen per room. After reconnecting: (1) re-`CONNECT` and **subscribe first**, so nothing published from now on is missed; (2) `GET ...?after=<lastSeq>` and repeat with `after=<nextAfter>` while `hasMore`; (3) merge live frames and fetched pages **deduplicating by `seq`** (a message published between subscribe and fetch arrives both ways). **Sort by `seq`**: arrival order over STOMP is not a contract, `seq` is. Subscriptions are **not** replayed by the server: re-subscribe after every reconnect.
+
+**Listeners are cut off:** each frame the server delivers is re-checked. After you leave a room (`DELETE /members/me`) you receive nothing more from its topics even if the subscription is still open (no resubscribe needed after re-joining), and once your token has expired the server delivers nothing to that session at all (including `/user/queue/errors`). Frames are silently dropped; the socket is not closed until your next SEND/SUBSCRIBE.
+
+Errors: 400 `Validation failed` with `errors.limit` / `errors.before` / `errors.after` for out-of-range values, or `Invalid value for parameter 'before'` (+ `errors`) when not a number; 401 no/invalid token; 403 `You are not a member of this room`; 404 `Room not found`.
 
 ## WebSocket (STOMP)
 
@@ -64,7 +70,7 @@ Errors: 400 `Validation failed` with `errors.limit` / `errors.before` for out-of
 | SEND | other `/app/**` | passes the interceptor, but no handler exists |
 | SEND | anything else, e.g. `/topic/...` | rejected: clients cannot publish to topics directly |
 
-- **Interceptor errors (fatal):** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Token expired, reconnect with a new token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated at CONNECT and its expiry is re-checked on every SEND and SUBSCRIBE: once it has expired the next such frame gets the `Token expired...` ERROR and the socket closes, so the client must log in again and reconnect; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
+- **Interceptor errors (fatal):** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Token expired, reconnect with a new token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated at CONNECT and its expiry is re-checked on every SEND and SUBSCRIBE: once it has expired the next such frame gets the `Token expired...` ERROR and the socket closes, so the client must log in again and reconnect; membership is checked at SUBSCRIBE time and again on every outbound frame (see "Listeners are cut off" above).
 - Heartbeats: 10 s in both directions.
 
 ### Sending and receiving messages (M7)

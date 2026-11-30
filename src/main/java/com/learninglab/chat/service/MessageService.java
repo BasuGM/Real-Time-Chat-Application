@@ -58,7 +58,7 @@ public class MessageService {
      * page exists (hasMore) and is dropped. Output is reversed to ascending seq so clients can render directly.
      */
     @Transactional(readOnly = true)
-    public MessagePage history(UUID roomId, UUID requesterId, Long before, int limit) {
+    public MessagePage history(UUID roomId, UUID requesterId, Long before, Long after, int limit) {
         if (!roomRepository.existsById(roomId)) {
             throw new RoomNotFoundException();
         }
@@ -66,6 +66,14 @@ public class MessageService {
             throw new NotRoomMemberException();
         }
         Limit fetch = Limit.of(limit + 1);
+        if (after != null) {
+            List<MessageRow> rows = messageRepository.findAfter(roomId, after, fetch);
+            boolean hasMore = rows.size() > limit;
+            List<ChatMessageResponse> messages = (hasMore ? rows.subList(0, limit) : rows).stream()
+                    .map(MessageRow::toResponse).toList(); // already ascending
+            Long nextAfter = messages.isEmpty() ? null : messages.get(messages.size() - 1).seq();
+            return new MessagePage(messages, null, nextAfter, hasMore);
+        }
         List<MessageRow> rows = before == null
                 ? messageRepository.findNewest(roomId, fetch)
                 : messageRepository.findBefore(roomId, before, fetch);
@@ -74,6 +82,6 @@ public class MessageService {
         Collections.reverse(page); // DB order is seq DESC
         List<ChatMessageResponse> messages = page.stream().map(MessageRow::toResponse).toList();
         Long nextBefore = messages.isEmpty() ? null : messages.get(0).seq();
-        return new MessagePage(messages, nextBefore, hasMore);
+        return new MessagePage(messages, nextBefore, null, hasMore);
     }
 }

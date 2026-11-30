@@ -11,6 +11,6 @@
 7. **Live messaging (persist + broadcast + join/leave events, private errors)** — DONE
 8. **Message history pagination (REST, keyset cursor on `seq`)** — DONE
 9. Hardening, split into:
-   - **9a. Deferred fixes** (case-insensitive usernames, `ResponseEntityExceptionHandler`, token expiry on open STOMP sessions) — IN PROGRESS
-   - **9b.** Concurrency / ordering / reconnection tests — TODO
+   - **9a. Deferred fixes** (case-insensitive usernames, `ResponseEntityExceptionHandler`, token expiry on open STOMP sessions) — DONE
+   - **9b.** Reconnect gap-fill (`?after=`), outbound cutoff of stale/expired listeners, multi-sender ordering test — IN PROGRESS
    - **9c.** Authorization tests, Docker — TODO

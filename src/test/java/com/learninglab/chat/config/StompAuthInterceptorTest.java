@@ -38,6 +38,8 @@ class StompAuthInterceptorTest {
     private final MembershipService membership = mock(MembershipService.class);
     private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+    private final com.learninglab.chat.websocket.StompSessionRegistry registry =
+            new com.learninglab.chat.websocket.StompSessionRegistry();
     private StompAuthInterceptor interceptor;
 
     private final UUID userId = UUID.randomUUID();
@@ -45,7 +47,7 @@ class StompAuthInterceptorTest {
 
     @BeforeEach
     void setUp() {
-        interceptor = new StompAuthInterceptor(decoder, membership, clock);
+        interceptor = new StompAuthInterceptor(decoder, membership, clock, registry);
     }
 
     private Jwt jwt() {

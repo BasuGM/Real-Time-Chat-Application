@@ -26,6 +26,9 @@ public interface RoomMemberRepository extends JpaRepository<RoomMember, RoomMemb
 
     boolean existsByIdRoomIdAndIdUserId(UUID roomId, UUID userId);
 
+    @Query("select m.id.userId from RoomMember m where m.id.roomId = :roomId")
+    List<UUID> findUserIdsByRoomId(@Param("roomId") UUID roomId);
+
     // Constructor projection: selects exactly 3 columns instead of hydrating RoomMember + User entities.
     @Query("select new com.learninglab.chat.dto.MemberResponse(u.id, u.username, m.joinedAt) "
             + "from RoomMember m join m.user u where m.id.roomId = :roomId "

@@ -21,6 +21,15 @@ public interface MessageRepository extends JpaRepository<Message, UUID> {
             """)
     List<MessageRow> findNewest(@Param("roomId") UUID roomId, Limit limit);
 
+    // Gap-fill (reconnect): oldest-first after a known seq; same index, scanned forward.
+    @Query("""
+            select new com.learninglab.chat.dto.MessageRow(m.id, m.seq, m.room.id, s.id, s.username, m.content, m.createdAt)
+            from Message m join m.sender s
+            where m.room.id = :roomId and m.seq > :after
+            order by m.seq asc
+            """)
+    List<MessageRow> findAfter(@Param("roomId") UUID roomId, @Param("after") long after, Limit limit);
+
     @Query("""
             select new com.learninglab.chat.dto.MessageRow(m.id, m.seq, m.room.id, s.id, s.username, m.content, m.createdAt)
             from Message m join m.sender s

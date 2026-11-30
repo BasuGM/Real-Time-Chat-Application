@@ -1,5 +1,6 @@
 package com.learninglab.chat.config;
 
+import com.learninglab.chat.websocket.OutboundAccessInterceptor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -15,11 +16,13 @@ import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerCo
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final StompAuthInterceptor authInterceptor;
+    private final OutboundAccessInterceptor outboundAccessInterceptor;
     private final String[] allowedOrigins;
 
-    public WebSocketConfig(StompAuthInterceptor authInterceptor,
+    public WebSocketConfig(StompAuthInterceptor authInterceptor, OutboundAccessInterceptor outboundAccessInterceptor,
                            @Value("${app.websocket.allowed-origins}") String[] allowedOrigins) {
         this.authInterceptor = authInterceptor;
+        this.outboundAccessInterceptor = outboundAccessInterceptor;
         this.allowedOrigins = allowedOrigins;
     }
 
@@ -46,6 +49,11 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
         registration.interceptors(authInterceptor);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        registration.interceptors(outboundAccessInterceptor);
     }
 
     @Bean

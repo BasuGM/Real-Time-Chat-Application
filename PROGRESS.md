@@ -17,13 +17,15 @@
 
 ## Status: all milestones complete
 
-Total: **171 tests**, 0 failures (`./mvnw verify`). JaCoCo: 94.4% lines / 85.8% branches overall; `service` package 99.2% / 91.7%.
+Optional milestone 10 (done): per-room commit ordering via `SELECT ... FOR UPDATE` on the room row (`BUSY` on lock timeout), `@Order` on the membership-cache and broadcaster listeners, health integration test. Gap-fill limitation removed from ARCHITECTURE. +6 tests.
+
+Total: **177 tests**, 0 failures (`./mvnw verify`). JaCoCo: 94.4% lines / 85.8% branches overall; `service` package 99.2% / 91.7%.
 
 | Area | Tests |
 |---|---|
 | Controllers (Auth 14, Message 14, Room 17, User 3) | 48 |
 | Services (Auth 3, Jwt 3, Membership 10, Message 12, Room 5, User 6) | 39 |
-| STOMP/WebSocket units (StompAuthInterceptor 22, OutboundAccessInterceptor 6, RoomMembershipCache 3, StompSessionRegistry 1) | 32 |
-| Integration, Testcontainers (Auth 17, Membership 7, Room 6, WebSocket 7, ChatMessaging 6, MessageHistory 3, ReconnectAndOrdering 6) | 52 |
+| STOMP/WebSocket units (StompAuthInterceptor 22, OutboundAccessInterceptor 6, RoomMembershipCache 3, StompSessionRegistry 1, WebSocketExceptionHandler 1) | 33 |
+| Integration, Testcontainers (Auth 17, Membership 7, Room 6, WebSocket 7, ChatMessaging 6, MessageHistory 3, ReconnectAndOrdering 7, RoomLock 4) | 57 |
 
 Plus the live smoke test `tools/stomp-demo/smoke.mjs` against the Docker containers (not part of `mvnw test`).

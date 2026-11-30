@@ -3,6 +3,7 @@ package com.learninglab.chat.service;
 import com.learninglab.chat.dto.ChatMessageResponse;
 import com.learninglab.chat.dto.MessagePage;
 import com.learninglab.chat.dto.MessageRow;
+import com.learninglab.chat.entity.ChatRoom;
 import com.learninglab.chat.entity.Message;
 import com.learninglab.chat.entity.User;
 import com.learninglab.chat.exception.NotRoomMemberException;
@@ -41,14 +42,13 @@ public class MessageService {
     // so subscribers can never see a message that was rolled back.
     @Transactional
     public ChatMessageResponse send(UUID roomId, UUID senderId, String content) {
-        if (!roomRepository.existsById(roomId)) {
-            throw new RoomNotFoundException();
-        }
+        // Lock first: serializes senders per room until commit, so seq order == commit order.
+        ChatRoom room = roomRepository.findByIdForUpdate(roomId).orElseThrow(RoomNotFoundException::new);
         if (!memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)) {
             throw new NotRoomMemberException();
         }
         User sender = userRepository.findById(senderId).orElseThrow(UserNotFoundException::new);
-        Message message = new Message(roomRepository.getReferenceById(roomId), sender, content.trim());
+        Message message = new Message(room, sender, content.trim());
         // Flush so the DB-generated seq is read back before we map the response.
         return ChatMessageResponse.from(messageRepository.saveAndFlush(message));
     }

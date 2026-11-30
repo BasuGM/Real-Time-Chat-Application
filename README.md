@@ -2,7 +2,7 @@
 
 A real-time chat backend: users register and log in (JWT), create and join rooms, and exchange messages live over WebSocket/STOMP. Messages are persisted in PostgreSQL and can be fetched over REST (keyset pagination) to fill gaps after a reconnect.
 
-Stack: Spring Boot 4.2, Java 21, Spring Security (JWT resource server), Spring WebSocket (STOMP + in-memory simple broker), Spring Data JPA, PostgreSQL 16, Flyway, springdoc. Status: **project complete** (M1-M9), 171 tests. See [PROGRESS.md](PROGRESS.md).
+Stack: Spring Boot 4.2, Java 21, Spring Security (JWT resource server), Spring WebSocket (STOMP + in-memory simple broker), Spring Data JPA, PostgreSQL 16, Flyway, springdoc. Status: **project complete** (M1-M9), 177 tests. See [PROGRESS.md](PROGRESS.md).
 
 ## Architecture
 
@@ -85,7 +85,7 @@ Reconnect pattern: subscribe first, then `GET /api/rooms/{id}/messages?after=<la
 ## Tests
 
 ```bash
-./mvnw test                                        # 171 tests; integration tests need Docker (Testcontainers)
+./mvnw test                                        # 177 tests; integration tests need Docker (Testcontainers)
 ./mvnw test -Dtest=JwtServiceTest                  # one class
 ./mvnw verify                                      # tests + JaCoCo report in target/site/jacoco/index.html
 ```

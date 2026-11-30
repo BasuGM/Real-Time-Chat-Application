@@ -54,10 +54,9 @@ class MessageServiceTest {
         ReflectionTestUtils.setField(sender, "id", senderId);
         ChatRoom room = new ChatRoom("r", sender);
         ReflectionTestUtils.setField(room, "id", roomId);
-        when(roomRepository.existsById(roomId)).thenReturn(true);
+        when(roomRepository.findByIdForUpdate(roomId)).thenReturn(Optional.of(room));
         when(memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)).thenReturn(true);
         when(userRepository.findById(senderId)).thenReturn(Optional.of(sender));
-        when(roomRepository.getReferenceById(roomId)).thenReturn(room);
         UUID msgId = UUID.randomUUID();
         Instant now = Instant.now();
         when(messageRepository.saveAndFlush(any(Message.class))).thenAnswer(inv -> {
@@ -84,7 +83,7 @@ class MessageServiceTest {
 
     @Test
     void nonMemberIsRejectedAndNothingSaved() {
-        when(roomRepository.existsById(roomId)).thenReturn(true);
+        when(roomRepository.findByIdForUpdate(roomId)).thenReturn(Optional.of(new ChatRoom("r", new User("u", "u@e.com", "x"))));
         when(memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)).thenReturn(false);
 
         assertThatThrownBy(() -> service.send(roomId, senderId, "hi")).isInstanceOf(NotRoomMemberException.class);
@@ -94,7 +93,7 @@ class MessageServiceTest {
 
     @Test
     void missingRoomThrowsRoomNotFound() {
-        when(roomRepository.existsById(roomId)).thenReturn(false);
+        when(roomRepository.findByIdForUpdate(roomId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.send(roomId, senderId, "hi")).isInstanceOf(RoomNotFoundException.class);
         verify(messageRepository, never()).saveAndFlush(any());

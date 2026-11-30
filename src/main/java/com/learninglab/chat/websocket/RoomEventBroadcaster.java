@@ -4,6 +4,7 @@ import com.learninglab.chat.dto.RoomEventResponse;
 import com.learninglab.chat.dto.UserSummary;
 import com.learninglab.chat.event.RoomMembershipChanged;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -18,6 +19,7 @@ public class RoomEventBroadcaster {
         this.messagingTemplate = messagingTemplate;
     }
 
+    @Order(1) // cache updates before the LEFT event is broadcast
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onMembershipChanged(RoomMembershipChanged e) {
         messagingTemplate.convertAndSend("/topic/rooms/" + e.roomId() + "/events",

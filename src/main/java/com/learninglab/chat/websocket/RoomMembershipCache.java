@@ -2,6 +2,7 @@ package com.learninglab.chat.websocket;
 
 import com.learninglab.chat.event.RoomMembershipChanged;
 import com.learninglab.chat.repository.RoomMemberRepository;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -40,6 +41,7 @@ public class RoomMembershipCache {
         return rooms.containsKey(roomId);
     }
 
+    @Order(0) // cache updates before the LEFT event is broadcast
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onMembershipChanged(RoomMembershipChanged e) {
         // computeIfPresent ONLY. If the room is not cached, do nothing: the next isMember() loads the committed

@@ -3,6 +3,7 @@ package com.learninglab.chat.exception;
 import com.learninglab.chat.dto.WsError;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
 import org.springframework.messaging.handler.annotation.support.MethodArgumentNotValidException;
 import org.springframework.messaging.simp.annotation.SendToUser;
@@ -41,6 +42,14 @@ public class WebSocketExceptionHandler {
     @SendToUser(destinations = ERRORS, broadcast = false)
     public WsError notFound(RoomNotFoundException e) {
         return new WsError("NOT_FOUND", e.getMessage());
+    }
+
+    // Lock wait timeout / deadlock on the room row (see ChatRoomRepository.findByIdForUpdate): retryable.
+    @MessageExceptionHandler(PessimisticLockingFailureException.class)
+    @SendToUser(destinations = ERRORS, broadcast = false)
+    public WsError busy(PessimisticLockingFailureException e) {
+        log.warn("Room busy, send rejected: {}", e.getMessage());
+        return new WsError("BUSY", "Room is busy, please retry");
     }
 
     @MessageExceptionHandler(Exception.class)

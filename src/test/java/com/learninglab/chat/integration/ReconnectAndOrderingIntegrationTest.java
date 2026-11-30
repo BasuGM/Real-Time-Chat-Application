@@ -303,6 +303,23 @@ class ReconnectAndOrderingIntegrationTest {
     }
 
     @Test
+    void leavingUserDoesNotReceiveTheirOwnLeftEvent() throws Exception {
+        String ta = tokenFor("alice"), tb = tokenFor("bob");
+        String roomId = createRoom(ta);
+        join(roomId, tb);
+        StompSession a = connect(ta), b = connect(tb);
+        var eventsA = subscribe(a, "/topic/rooms/" + roomId + "/events");
+        var eventsB = subscribe(b, "/topic/rooms/" + roomId + "/events");
+
+        leave(roomId, tb); // cache listener (@Order 0) removes bob before the broadcaster (@Order 1) publishes LEFT
+
+        Map<String, Object> left = next(eventsA);
+        assertThat(left).containsEntry("type", "LEFT");
+        assertThat(map(left.get("user"))).containsEntry("username", "bob");
+        assertNothing(eventsB);
+    }
+
+    @Test
     void listenerWithExpiredTokenReceivesNothingMoreWhileOthersDo() throws Exception {
         String ta = tokenFor("alice"), tb = tokenFor("bob");
         String roomId = createRoom(ta);

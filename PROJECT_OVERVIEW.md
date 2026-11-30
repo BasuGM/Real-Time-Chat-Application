@@ -2,7 +2,35 @@
 
 ## Status
 
-**Complete (milestones 1-9).** All features in section 2 are implemented except those listed under "Exclude Initially". 177 automated tests (94% line coverage), a Docker image and compose stack, and an end-to-end smoke test (`tools/stomp-demo`). See [PROGRESS.md](PROGRESS.md) for the milestone list, [README.md](README.md) to run it and [ARCHITECTURE.md](ARCHITECTURE.md) for limitations and next steps.
+**Complete.** Every feature in section 2 is implemented; the exclusions are listed below. 177 tests, 96.1% line / 85.6% branch coverage, Docker image + compose, smoke test (`tools/stomp-demo`). Sections 1-11 below are the **original plan**; the built system differs in places (for example a `room_members` table, `messages.seq`, JWT on STOMP `CONNECT`). Run it: [README.md](README.md). Final design: [ARCHITECTURE.md](ARCHITECTURE.md), [DATABASE_DESIGN.md](DATABASE_DESIGN.md), [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
+
+### Milestones
+
+| Milestone | Delivered | Tests after |
+|---|---|---|
+| M1 | Project setup, user registration (BCrypt) | not recorded |
+| M2 | Login, HS256 JWT issuing | not recorded |
+| M3 | JWT validation on requests, `GET /api/users/me` | not recorded |
+| M4 | Chat rooms: create, list (offset paging), details | not recorded |
+| M5 | Room membership: join/leave, member list, creator auto-joins | not recorded |
+| M6 | WebSocket + STOMP, JWT on CONNECT, membership-checked SUBSCRIBE | not recorded |
+| M7 | Live messaging, join/leave events, private errors | not recorded |
+| M8 | REST history, keyset pagination on `seq` | not recorded |
+| M9a | Case-insensitive usernames (V5), `ResponseEntityExceptionHandler`, STOMP token-expiry checks | not recorded |
+| M9b | `?after=` gap-fill, outbound cutoff of stale/expired listeners, multi-sender test | not recorded |
+| M9c | Docker, Actuator health, graceful shutdown, JaCoCo, smoke test, docs | 171 |
+| M10 (extension) | Per-room commit ordering (`FOR UPDATE`), `BUSY` error, `@Order` on listeners, health test | 177 |
+
+### Intentionally excluded
+
+| Excluded | Why |
+|---|---|
+| Redis, Kafka, RabbitMQ, microservices, distributed WebSocket | Out of initial scope; single instance with the simple broker keeps the learning focus (scale-out path in ARCHITECTURE) |
+| Refresh tokens / revocation | Learning scope; access token TTL is the only expiry |
+| Rate limiting | Not needed for the learning goals; listed as a next step |
+| Message edit/delete, read receipts, typing indicators, presence | Excluded initially, never needed |
+| File sharing, private rooms/invites, complex permissions, end-to-end encryption | Excluded initially |
+| TLS, CORS for browser REST clients | Left to a reverse proxy/deployment |
 
 ## 1. Objective
 

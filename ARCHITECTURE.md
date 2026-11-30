@@ -1,102 +1,153 @@
 # Architecture
 
-## Overview (final)
-
-```
- REST client                                              STOMP client (browser / node)
-     | HTTPS/HTTP  /api/**, /actuator/health                   | ws://host/ws  (handshake: Origin check only)
-     v                                                         v
-+-------------------------------+              +-----------------------------------------------+
-| Spring Security filter chain  |              | clientInboundChannel                          |
-|  JWT bearer filter -> 401/403 |              |  StompAuthInterceptor (preSend)               |
-|  (problem+json)               |              |   CONNECT: decode JWT -> StompSessionRegistry |
-+---------------+---------------+              |   SUBSCRIBE: token expiry + DB membership     |
-                v                              |   SEND: /app/** only, token expiry            |
-        DispatcherServlet                      +----------------------+------------------------+
-                v                                                     v
- Controllers (Auth, User, Room, Message)         ChatMessageController (@MessageMapping /app/chat/{id})
-                v                                                     v
- Services: Auth, User, Room, Membership, Message  (@Transactional)  <-+   WebSocketExceptionHandler
-                v                         |                                -> /user/queue/errors
- Repositories (Spring Data JPA)           | AFTER_COMMIT: RoomMembershipChanged
-                v                         v                                       |
-          PostgreSQL (Flyway V1-V5)   RoomEventBroadcaster ---------> simple broker (/topic, /queue)
-                                          RoomMembershipCache <- events                |
-                                          (ConcurrentHashMap)                          v
-                                                                      clientOutboundChannel
-                                                         OutboundAccessInterceptor (per MESSAGE frame):
-                                                          drops frames for unknown/expired sessions and for
-                                                          users who are no longer room members
-                                                                                       v
-                                                                          subscribed STOMP sessions
-```
-
-In-memory state (per process): simple broker subscriptions, `StompSessionRegistry` (session -> user, token expiry), `RoomMembershipCache` (room -> member ids). Everything durable is in Postgres.
-
-## Request paths
-
-**REST** (`/api/**`)
-
-```
-HTTP request -> Spring Security filter chain (BearerTokenAuthenticationFilter validates the JWT,
-                401/403 as problem+json) -> DispatcherServlet -> Controller -> Service -> Repository -> Postgres
-```
-Auth happens **per request**, in the servlet filter chain, using the `Authorization` header.
-
-**WebSocket / STOMP** (`/ws`)
-
-```
-HTTP Upgrade GET /ws -> Security chain (permitAll, only the Origin check applies) -> WebSocket established
-STOMP frame (text over the socket) -> clientInboundChannel
-   -> StompAuthInterceptor.preSend   <- auth + authorization happen here, per frame
-   -> SimpAnnotationMethodMessageHandler (/app/chat/{roomId} -> ChatMessageController)
-   -> SimpleBroker (/topic/**, /queue/**) -> clientOutboundChannel -> subscribed sessions
-```
-Auth happens **once on CONNECT** (JWT decoded with the same `JwtDecoder` as REST; the resulting `JwtAuthenticationToken` is stored as the session user, `getName()` = user id). Every later frame is authorized against that stored user: SUBSCRIBE requires room membership (`MembershipService.isMember`), SEND is limited to `/app/**`, and any frame with no user is rejected. The Spring Security filter chain never sees STOMP frames, so there is no `spring-security-messaging`.
-
-**Send flow (M7)**
-
-```
-SEND /app/chat/{roomId} -> interceptor (auth, /app/ only)
-  -> ChatMessageController.send (@Valid payload)
-  -> MessageService.send  [@Transactional: room exists, sender is member, saveAndFlush, map to DTO] -> COMMIT
-  -> return value + @SendTo -> /topic/rooms/{roomId} -> all subscribers
-  on exception -> WebSocketExceptionHandler -> @SendToUser /user/queue/errors (sender session only, socket stays open)
-```
-The broadcast happens after the service method returns, i.e. after commit, so nobody sees a rolled-back message. `setPreservePublishOrder(true)` keeps broker delivery in publish order. `setPreserveReceiveOrder` is deliberately left `false`: with `true`, Spring 7.1 swallows exceptions thrown by `StompAuthInterceptor`, so rejections would no longer produce a fatal ERROR frame (see LEARNING_NOTES).
-
-**Join/leave event flow (AFTER_COMMIT)**
-
-```
-REST join/leave -> MembershipService [@Transactional] -> publishEvent(RoomMembershipChanged) only if the row really changed
-  -> COMMIT -> RoomEventBroadcaster (@TransactionalEventListener AFTER_COMMIT) -> /topic/rooms/{roomId}/events
-```
-If the transaction rolls back the listener never runs, so no phantom events. The creator's auto-join in `RoomService.create` publishes nothing.
+Base package `com.learninglab.chat`. Single Spring Boot instance, PostgreSQL for everything durable, in-process state for live connections. Schema: [DATABASE_DESIGN.md](DATABASE_DESIGN.md). Wire formats: [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 ## Components
-- `config/WebSocketConfig`: endpoint `/ws`, simple in-memory broker on `/topic` and `/queue` (heartbeats 10 s), user destination prefix `/user`, preserve publish order, application prefix `/app`, registers the interceptor.
-- `config/StompAuthInterceptor`: the deny-by-default gate described above.
-- Simple broker is in-process: single node only, no persistence or replay (fine until M9).
-- `controller/ChatMessageController`, `service/MessageService`, `exception/WebSocketExceptionHandler` (`@ControllerAdvice` for STOMP), `websocket/RoomEventBroadcaster`, `event/RoomMembershipChanged`: M7 messaging.
-- `websocket/StompSessionRegistry`: `ConcurrentHashMap<sessionId, (userId, expiresAt)>`, filled by `StompAuthInterceptor` on an accepted CONNECT (it already holds the decoded JWT, and the entry exists before CONNECTED reaches the client), emptied on `SessionDisconnectEvent`.
-- `websocket/RoomMembershipCache`: `ConcurrentHashMap<roomId, Set<userId>>`, loaded lazily from the DB on first `isMember`, then updated by `RoomMembershipChanged` (`AFTER_COMMIT`) via `computeIfPresent` only (uncached rooms are untouched and load fresh later). New rooms have no entry until first use, so the creator's silent auto-join is picked up by the lazy load.
-- `websocket/OutboundAccessInterceptor` (on `clientOutboundChannel`): for MESSAGE frames only, drops (returns null, DEBUG log) frames for an unknown or token-expired session, and `/topic/rooms/{id}[/events]` frames for a user who is not currently a member. Other destinations (`/user/queue/**`) only need a live session, so a non-member still receives their own errors. SUBSCRIBE keeps its authoritative DB membership check; this is the per-delivery re-check for subscriptions that outlive membership or token.
-- **Limits:** both maps are in-process, so this is single-instance only (a second instance would need a shared broker plus cross-node cache invalidation). Caches are never evicted. A leave is visible to the outbound check right after the commit; a frame already past the interceptor may still be written.
 
-## Deployment notes
-- **Image:** multi-stage `Dockerfile` (Maven build -> `java -Djarmode=tools -jar app.jar extract --layers --launcher` -> JRE runtime, non-root `app` user). Layers are copied separately (dependencies, spring-boot-loader, snapshot-dependencies, application) so a code-only change rebuilds one small layer. Entry point is `org.springframework.boot.loader.launch.JarLauncher`. `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75` sizes the heap from the container limit. Final image: about 603 MB of content (JRE base dominates).
-- **Compose:** `postgres` (health check `pg_isready`, named volume `chat-pgdata`) and `app` (starts only when Postgres is healthy; health check calls `/actuator/health`; the JRE image has no curl, so it uses bash `/dev/tcp`). `JWT_SECRET` is required (`${JWT_SECRET:?...}`); everything comes from `.env` (see `.env.example`, `.env` is git-ignored). Flyway migrates the schema on startup.
-- **Health and shutdown:** only `health` is exposed by Actuator, status only, no details, public. `server.shutdown=graceful` with a 20 s phase timeout lets in-flight requests finish on SIGTERM. Open WebSockets are closed at shutdown; clients reconnect and gap-fill via `?after=`.
-- **Not handled by the app:** TLS (terminate at a reverse proxy/ingress; WebSocket upgrade must be allowed through), CORS for browser REST clients, secret management beyond env vars. Swagger UI and `/v3/api-docs` are enabled; disable them (`springdoc.*.enabled=false`) for a public deployment.
+```mermaid
+flowchart TB
+  subgraph clients
+    R[REST client]
+    W[STOMP client]
+  end
+  R -->|/api/**, /actuator/health| SEC[Security filter chain<br/>BearerTokenAuthenticationFilter<br/>entry point / denied handler: problem+json]
+  SEC --> CTRL[Controllers<br/>Auth, User, Room, Message]
+  W -->|ws:///ws| HS[Handshake: Origin check only]
+  HS --> IN[clientInboundChannel<br/>StompAuthInterceptor]
+  IN --> MM[ChatMessageController<br/>@MessageMapping /app/chat/id<br/>@SendTo /topic/rooms/id]
+  MM -.errors.-> WEH[WebSocketExceptionHandler<br/>/user/queue/errors]
+  CTRL --> SVC[Services<br/>Auth, User, Room, Membership, Message, Jwt]
+  MM --> SVC
+  SVC --> REPO[Spring Data JPA repositories]
+  REPO --> PG[(PostgreSQL<br/>Flyway V1-V5)]
+  SVC -->|RoomMembershipChanged| EV{{AFTER_COMMIT listeners}}
+  EV -->|"@Order(0)"| CACHE[RoomMembershipCache]
+  EV -->|"@Order(1)"| BC[RoomEventBroadcaster]
+  BC --> BR
+  MM -->|return value| BR[Simple broker<br/>/topic, /queue]
+  WEH --> BR
+  BR --> OUT[clientOutboundChannel<br/>OutboundAccessInterceptor]
+  OUT --> W
+  IN -->|CONNECT| REG[StompSessionRegistry]
+  OUT --> REG
+  OUT --> CACHE
+  CACHE --> REPO
+```
 
-## Per-room send ordering
-`messages.seq` is an identity column, so it is assigned at INSERT, not at COMMIT. Without coordination, sender A can insert (seq 10), sender B insert and commit (seq 11), and only then A commit. A reader that fetched `?after=` between those commits sees 11 and advances its cursor past 10, so 10 is never returned: a permanent gap-fill hole. `MessageService.send` now begins with `ChatRoomRepository.findByIdForUpdate` (`SELECT ... FOR UPDATE` on the room row, `PESSIMISTIC_WRITE`). A second sender to the same room blocks on that row until the first transaction commits, so inserts, and therefore seq values, are produced in commit order and a reader can never observe a higher seq committed before a lower one. Different rooms lock different rows and run in parallel. The wait is capped by `jakarta.persistence.lock.timeout=3000`; a timeout surfaces as `PessimisticLockingFailureException`, which `WebSocketExceptionHandler` sends to the sender as a private `BUSY` error. The lock query has no entity graph (Postgres rejects FOR UPDATE on the nullable side of an outer join). Cost: sends to one room are serialized for the length of one short transaction.
+In-memory state (per process, lost on restart): simple-broker subscriptions, `StompSessionRegistry` (sessionId to userId + token expiry), `RoomMembershipCache` (roomId to member ids).
+
+## Packages
+
+| Package | Responsibility | Key classes |
+|---|---|---|
+| `config` | Security chain, JWT beans, WebSocket/STOMP setup, 401/403 writers | `SecurityConfig`, `JwtConfig`, `JwtProperties`, `WebSocketConfig`, `StompAuthInterceptor`, `ProblemDetailAuthenticationEntryPoint`, `ProblemDetailAccessDeniedHandler`, `PasswordConfig`, `OpenApiConfig` |
+| `controller` | HTTP and STOMP endpoints; thin, no logic | `AuthController`, `UserController`, `RoomController`, `MessageController`, `ChatMessageController` |
+| `service` | Business rules, transactions | `UserService`, `AuthService`, `JwtService`, `RoomService`, `MembershipService`, `MessageService` |
+| `repository` | Spring Data JPA, JPQL projections, native upsert, `FOR UPDATE` | `UserRepository`, `ChatRoomRepository`, `RoomMemberRepository`, `MessageRepository` |
+| `entity` | JPA mappings (validated against Flyway schema) | `User`, `ChatRoom`, `RoomMember` + `RoomMemberId`, `Message` |
+| `dto` | Request/response records; entities never leave the service layer | `RegisterRequest`, `RoomResponse`, `MessagePage`, `MessageRow`, `WsError`, ... |
+| `event` | Domain event | `RoomMembershipChanged` |
+| `exception` | Domain exceptions + central mapping | `GlobalExceptionHandler` (REST), `WebSocketExceptionHandler` (STOMP) |
+| `websocket` | Live-connection state and per-frame filters | `StompSessionRegistry`, `RoomMembershipCache`, `OutboundAccessInterceptor`, `RoomEventBroadcaster` |
+
+## Flows
+
+**Register** `POST /api/auth/register`
+1. `permitAll`; `@Valid RegisterRequest` (400 on failure).
+2. `UserService.register` (deliberately not `@Transactional`): trims username, lowercases email, BCrypt-hashes, `saveAndFlush`.
+3. Unique violation is mapped by constraint name (`uk_users_username_lower`, `uk_users_email`) to `DuplicateUserException` (409). Returns 201 `UserResponse`.
+
+**Login** `POST /api/auth/login`
+1. `AuthService.login` lowercases email, loads user. Unknown email: BCrypt `matches` against a dummy hash, then throws, so timing matches a wrong password.
+2. Wrong credentials: `InvalidCredentialsException` (401, same message for both cases).
+3. `JwtService.issue`: HS256, claims `iss`, `sub` (user id), `username`, `iat`, `exp`. Returns `{accessToken, tokenType: "Bearer", expiresIn}`.
+
+**Authenticated REST request**
+1. `BearerTokenAuthenticationFilter` (from `oauth2ResourceServer().jwt()`) decodes the bearer token: HS256 signature, `exp`/`nbf`, issuer.
+2. Valid: `JwtAuthenticationToken` placed in the request's `SecurityContext` (stateless, no session). Invalid: entry point writes 401 problem+json with `WWW-Authenticate: Bearer`.
+3. Controller reads `@AuthenticationPrincipal Jwt`; `sub` is the user id. The filter runs before `DispatcherServlet`, so `GlobalExceptionHandler` never sees 401/403 from the chain.
+
+**STOMP CONNECT**
+1. `GET /ws` upgrade passes the security chain (`permitAll`) and the Origin check (`app.websocket.allowed-origins`).
+2. `StompAuthInterceptor.preSend` on `CONNECT`/`STOMP`: requires `Authorization: Bearer <jwt>` native header, decodes with the same `JwtDecoder`, sets the session user (`JwtAuthenticationToken`), stores `exp` in the session attributes and registers `(sessionId, userId, exp)` in `StompSessionRegistry`.
+3. Failure: `MessagingException` becomes a STOMP `ERROR` frame (fatal). `SessionDisconnectEvent` removes the registry entry.
+
+**SUBSCRIBE**
+1. Frame without a user: rejected. Token expiry re-checked against the injected `Clock`.
+2. Allow-list: `/user/queue/errors` (any authenticated user) or `/topic/rooms/{36-char id}[/events]`; anything else: `Unknown destination`.
+3. Room topics: `MembershipService.isMember` (DB). Not a member (or unknown/malformed room): `You are not a member of this room`.
+
+**SEND to `/app/chat/{roomId}` -> persist -> broadcast**
+1. Interceptor: user present, token not expired, destination starts with `/app/` (else `Unknown destination`).
+2. `ChatMessageController.send`: `@Valid` payload (`content` not blank, max 2000).
+3. `MessageService.send` (`@Transactional`): `findByIdForUpdate` (`SELECT ... FOR UPDATE` on the room row, 3 s lock timeout) -> sender membership check -> load sender -> `saveAndFlush` (reads back DB-assigned `seq`) -> commit on return.
+4. Return value goes through `@SendTo("/topic/rooms/{roomId}")` after the commit, to the simple broker.
+5. `OutboundAccessInterceptor` checks each MESSAGE frame per recipient session (see Concurrency), then it is written to the socket.
+6. Exceptions thrown in steps 2-3 go to `WebSocketExceptionHandler` and reach only the sender on `/user/queue/errors`.
+
+**Join / leave event**
+1. `MembershipService.join` runs `INSERT ... ON CONFLICT DO NOTHING`; `leave` runs a `DELETE`. Both return the affected row count.
+2. Only if a row changed: publish `RoomMembershipChanged` (JOINED/LEFT).
+3. After commit (`@TransactionalEventListener(AFTER_COMMIT)`): `RoomMembershipCache` (`@Order(0)`) updates, then `RoomEventBroadcaster` (`@Order(1)`) sends to `/topic/rooms/{id}/events`. A rolled-back change emits nothing. The creator's auto-join in `RoomService.create` publishes no event.
+
+**Reconnect gap-fill** (client side recipe)
+1. New socket: CONNECT, subscribe to the room topics (subscriptions are not restored).
+2. `GET /api/rooms/{id}/messages?after=<last seq seen>`; repeat with `after=<nextAfter>` while `hasMore`.
+3. Merge live frames and fetched pages, dedupe and sort by `seq`.
+
+**History paging** `GET /api/rooms/{id}/messages`
+1. `MessageService.history` (read-only tx): room exists (404), requester is a member (403).
+2. Fetches `limit + 1` rows with a keyset predicate (`seq < before`, `seq > after`, or none for newest). The extra row only proves `hasMore` and is dropped.
+3. Before mode: rows come back `seq DESC`, reversed to ascending; `nextBefore` = oldest seq. After mode: ascending already; `nextAfter` = newest seq.
+
+## Error handling
+
+| Channel | Mechanism | Result |
+|---|---|---|
+| REST, inside MVC | `GlobalExceptionHandler` extends `ResponseEntityExceptionHandler` (RFC 9457 `ProblemDetail`); Spring MVC's own exceptions (405, 415, ...) handled by the base class | `application/problem+json` |
+| REST, in the filter chain | `ProblemDetailAuthenticationEntryPoint` (401, adds `WWW-Authenticate`), `ProblemDetailAccessDeniedHandler` (403) | same shape, written by hand |
+| STOMP, interceptor | `MessagingException` from `StompAuthInterceptor` | `ERROR` frame, **fatal**: the server closes the socket |
+| STOMP, handler | `@MessageExceptionHandler` in `WebSocketExceptionHandler`, `@SendToUser(broadcast = false)` | `WsError{type, detail}` on `/user/queue/errors`, **non-fatal** |
+
+| Error | REST | WebSocket |
+|---|---|---|
+| Validation (body, params, malformed JSON, `before`+`after`) | 400 | `VALIDATION` (payload only) |
+| Bad/missing/expired token | 401 `Invalid or expired token` / `Authentication required` | fatal `ERROR` frame |
+| Wrong email/password (`InvalidCredentialsException`) | 401 | n/a |
+| Not a room member (`NotRoomMemberException`) | 403 | SEND: `FORBIDDEN`; SUBSCRIBE: fatal `ERROR` |
+| Access denied (no roles exist; handler is wired for future use) | 403 | n/a |
+| `RoomNotFoundException` | 404 | SEND: `NOT_FOUND`; SUBSCRIBE: reported as not a member (fatal) |
+| `UserNotFoundException` | 404 | SEND: `INTERNAL` (no dedicated handler) |
+| Unknown path (`NoResourceFoundException`) | 404 | n/a |
+| `DuplicateUserException`, `DuplicateRoomException` | 409 | n/a |
+| Room lock wait timeout (`PessimisticLockingFailureException`) | n/a (REST does not lock) | `BUSY` (retryable) |
+| Anything else | 500 `An unexpected error occurred` (logged) | `INTERNAL` (logged) |
+| Unknown destination, SEND outside `/app/` | n/a | fatal `ERROR` frame |
+
+## Concurrency and ordering
+
+- **Idempotent membership**: `INSERT ... ON CONFLICT DO NOTHING` never raises a unique violation (which would abort the Postgres transaction); the row count says whether anything changed. Leave is a `DELETE` with the same logic.
+- **`seq` and per-room lock**: `messages.seq` is an identity value assigned at INSERT, visible at COMMIT. Without coordination, seq 10 could commit after seq 11 and a reader's `?after=11` cursor would skip 10 forever. `MessageService.send` therefore takes `FOR UPDATE` on the room row first: same-room senders queue until the holder commits, so seq order equals commit order. Different rooms lock different rows and run in parallel. Cost: one short transaction at a time per room. The 3 s lock timeout surfaces as `BUSY`.
+- **Publish order, not receive order**: `setPreservePublishOrder(true)` keeps broker delivery in publish order. `setPreserveReceiveOrder(false)` because in Spring 7.1 its channel decorator swallows exceptions thrown by `StompAuthInterceptor`, so rejections would no longer produce an `ERROR` frame. Consequence: inbound frames are handled on a thread pool, and the broadcast happens after commit on whichever thread finished; frames can reach a client slightly out of `seq` order. **Clients sort and dedupe by `seq`.**
+- **Caches**: `StompSessionRegistry` and `RoomMembershipCache` are `ConcurrentHashMap`s read on every outbound frame. The membership cache loads a room's set lazily with `computeIfAbsent` (atomic per key) into a concurrent set, and committed events apply with `computeIfPresent` only. If the room is not cached the event is a no-op and the next lookup reads committed DB state, so a partial set can never be mistaken for the full member list. `@Order(0)` on the cache listener guarantees the leaver is out of the cache before the `LEFT` event is broadcast.
+- **Outbound re-check**: SUBSCRIBE is checked once, but subscriptions outlive membership and token. `OutboundAccessInterceptor` drops (returns null, connection stays open) any MESSAGE frame for an unknown or token-expired session, and room-topic frames for users no longer in the room. Frames to `/user/queue/errors` need only a live session.
+
+## Deployment
+
+- **Image** (`Dockerfile`, 3 stages): `eclipse-temurin:21-jdk` builds (`dependency:go-offline` cached before `COPY src`, `package -DskipTests`); a second JDK stage runs `java -Djarmode=tools -jar app.jar extract --layers --launcher`; the `eclipse-temurin:21-jre` runtime copies the four layers separately (dependencies, spring-boot-loader, snapshot-dependencies, application), runs as non-root user `app`, `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75`, entry point `JarLauncher`, `EXPOSE 8080`.
+- **Compose**: `postgres` (`postgres:16`, health check `pg_isready`, volume `chat-pgdata`, port 5432) and `app` (`depends_on: postgres: service_healthy`; `JWT_SECRET` mandatory; port `${APP_PORT:-8080}:8080`; health check `GET /actuator/health` via bash `/dev/tcp`, since the JRE image has no curl; `start_period: 40s`). Flyway migrates on startup.
+- **Health and shutdown**: Actuator exposes `health` only, no details, public. `server.shutdown: graceful`, `spring.lifecycle.timeout-per-shutdown-phase: 20s`. Open WebSockets end at shutdown; clients reconnect and gap-fill.
+- **Not handled by the app**: TLS (terminate at a proxy that allows WebSocket upgrade), CORS for browser REST clients, secret management beyond env vars. Swagger UI and `/v3/api-docs` are public; disable for a public deployment.
 
 ## Known limitations and next steps
-- **Single instance.** The simple broker, session registry and membership cache are in-process. Next step: STOMP broker relay (RabbitMQ/ActiveMQ) via `enableStompBrokerRelay`, plus a shared membership cache (Redis) or pub/sub invalidation. The REST side is already stateless.
-- **No refresh tokens / revocation.** A token is valid until `exp` (default 1 h). Next: short-lived access token + rotating refresh token, and a revocation list if immediate logout is needed. Open STOMP sessions are cut off at expiry but not on logout.
-- **Unbounded caches.** `RoomMembershipCache` is never evicted and holds every cached room's member set. Next: size/TTL-bounded cache (e.g. Caffeine) with the same event-driven updates.
-- **No rate limiting.** A member can flood a room. Next: per-user token bucket on SEND (in the interceptor) and on auth endpoints.
-- **Broadcast order.** Commit order now equals `seq` order per room (see "Per-room send ordering"), but the broadcast still happens after commit on other threads, so frames can reach a client slightly out of `seq` order; clients sort by `seq`. `setPreserveReceiveOrder(true)` would make inbound handling ordered but, on Spring 7.1, swallows interceptor exceptions (see LEARNING_NOTES), so it needs the rejection path reworked first.
-- **Leave race.** A frame already past `OutboundAccessInterceptor` when a leave commits can still be written. The `LEFT` event itself is ordered safely: the cache listener runs at `@Order(0)` and the broadcaster at `@Order(1)`, so the leaver is already out of the cache when `LEFT` is filtered.
-- **Out of scope so far:** message edit/delete, read receipts, typing indicators, presence, private rooms/invites, file attachments.
+
+| Limitation | Fix |
+|---|---|
+| Single instance: simple broker, session registry and membership cache are in-process | STOMP broker relay (`enableStompBrokerRelay`, RabbitMQ/ActiveMQ); shared membership cache (Redis) or pub/sub invalidation; REST is already stateless |
+| Unbounded caches: `RoomMembershipCache` never evicts | Size/TTL-bounded cache (e.g. Caffeine) with the same event-driven updates |
+| No refresh tokens or revocation: a token is valid until `exp`; open STOMP sessions are cut off at expiry, not at logout | Short access token + rotating refresh token; a denylist (or session-version claim) for immediate logout |
+| Residual leave race: a frame already past `OutboundAccessInterceptor` when a leave commits can still be written | Accept (bounded to in-flight frames) or move the check into the broker delivery path |
+| Broadcast arrival order can differ from `seq` order | Clients sort by `seq`; server-side fix needs `preserveReceiveOrder` plus a rejection path that does not rely on interceptor exceptions (e.g. send the `ERROR` frame explicitly) |
+| No rate limiting: a member can flood a room | Per-user token bucket on SEND (in the interceptor) and on auth endpoints |
+| Per-room sends serialize on the room row | Acceptable at this scale; alternatives are a per-room counter or a gap-tolerant reader |
+| Out of scope: message edit/delete, read receipts, typing, presence, private rooms, attachments | See [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) |

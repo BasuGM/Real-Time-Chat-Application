@@ -1,81 +1,92 @@
 # Interview preparation
 
-Practical questions about this implementation, with answers grounded in the code. File names are under `src/main/java/com/learninglab/chat/`.
+Questions about this implementation, answered from the code. Classes are under `com.learninglab.chat`. System design: [ARCHITECTURE.md](ARCHITECTURE.md); concepts: [LEARNING_NOTES.md](LEARNING_NOTES.md).
 
 ## Auth and security
 
 **1. How does stateless JWT auth work here?**
-`POST /api/auth/login` verifies the BCrypt hash and `JwtService` signs an HS256 token (`sub` = user id, `iss`, `exp`) with the Nimbus encoder from `JwtConfig`. The server stores nothing. Every later request carries `Authorization: Bearer <token>`; `BearerTokenAuthenticationFilter` (from `oauth2ResourceServer().jwt()`) verifies signature, issuer and expiry with the matching `JwtDecoder` and puts a `JwtAuthenticationToken` in the `SecurityContext` for that request only (`SessionCreationPolicy.STATELESS`, no session, so CSRF is disabled). Trade-off: no server-side revocation, so a leaked token is valid until `exp`; that is why TTL is short and why refresh tokens are listed as a next step.
+`AuthService.login` checks the BCrypt hash; `JwtService` signs an HS256 token (`iss`, `sub` = user id, `username`, `iat`, `exp`) with the Nimbus encoder from `JwtConfig`. The server stores nothing. Each request carries `Authorization: Bearer`; `BearerTokenAuthenticationFilter` (from `oauth2ResourceServer().jwt()`) verifies signature, issuer and expiry and sets a `JwtAuthenticationToken` for that request only (`STATELESS`, so CSRF is off). Trade-off: no revocation; a leaked token lives until `exp`.
 
-**2. Where does the security filter chain sit relative to the `DispatcherServlet`?**
-The chain is a servlet `Filter` (`DelegatingFilterProxy` -> `FilterChainProxy`) and runs before the request reaches `DispatcherServlet`. So a 401/403 is produced without the controller, handler mappings or `@ControllerAdvice` ever running. That is why `GlobalExceptionHandler` cannot format those errors, and `ProblemDetailAuthenticationEntryPoint` / `ProblemDetailAccessDeniedHandler` exist to give them the same problem+json shape.
+**2. Why can't `GlobalExceptionHandler` format 401/403?**
+The security chain is a servlet filter in front of `DispatcherServlet`; `@RestControllerAdvice` only sees exceptions inside MVC. `ProblemDetailAuthenticationEntryPoint` and `ProblemDetailAccessDeniedHandler` write the same problem+json shape by hand.
 
-**3. `permitAll()` vs `authenticated()`: what exactly does `permitAll` mean, and what's public here?**
-`permitAll` means the authorization step does not require an authenticated user; the filter chain still runs. Public: `POST /api/auth/register|login`, Swagger/OpenAPI, `/error`, `/actuator/health`, and the `/ws` handshake. `anyRequest().authenticated()` is the deny-by-default rule at the end. A token sent to a `permitAll` endpoint is still processed (a bad one can still produce 401), which is a classic surprise.
+**3. What does `permitAll` mean, and what is public?**
+No authenticated user is required, but the filter chain still runs, so a malformed Bearer header still yields 401. Public: `POST /api/auth/register|login`, Swagger/OpenAPI, `/error`, `/actuator/health`, `/ws`. `anyRequest().authenticated()` is the deny-by-default.
 
-**4. Why is `/ws` `permitAll` if the chat is private?**
-The browser WebSocket API cannot set an `Authorization` header on the handshake. So the HTTP upgrade is open (only the Origin check applies, `app.websocket.allowed-origins`) and authentication moves to the STOMP `CONNECT` frame, handled by `StompAuthInterceptor`. An unauthenticated socket can exist but cannot subscribe or send: the interceptor is deny-by-default and rejects any frame with no user.
+**4. Why is `/ws` `permitAll`?**
+Browsers cannot set `Authorization` on the WebSocket handshake. So authentication moves to the STOMP `CONNECT` frame (`StompAuthInterceptor`). An unauthenticated socket can exist but cannot subscribe or send: any frame with no user is rejected.
 
-**5. How is the JWT checked on a long-lived STOMP session?**
-Once at CONNECT (same `JwtDecoder` as REST). The session keeps the decoded `JwtAuthenticationToken` as its principal and `StompSessionRegistry` remembers `expiresAt`. Expiry is re-checked on every SEND and SUBSCRIBE (fatal ERROR "Token expired, reconnect"), and `OutboundAccessInterceptor` drops outbound frames for expired sessions, so an idle listener does not keep receiving after its token expires.
+**5. How is the token checked on a long-lived STOMP session?**
+Decoded once at CONNECT with the same `JwtDecoder`; `exp` is stored in the session attributes and in `StompSessionRegistry`. SEND and SUBSCRIBE compare it with the injected `Clock` (fatal `Token expired...`), and `OutboundAccessInterceptor` drops outbound frames for expired sessions.
 
-## WebSocket / STOMP
+**6. How would you add refresh tokens?**
+Issue a short-lived access token plus an opaque, rotating refresh token stored hashed in a new table (user, expiry, replaced-by). A `POST /api/auth/refresh` endpoint swaps a valid refresh token for a new pair and invalidates the old one; reuse of an old one revokes the family. Logout deletes the refresh token. For immediate access-token revocation add a denylist or a per-user token-version claim checked at decode. STOMP sessions already re-check `exp` per frame, so the client reconnects with the fresh token.
 
-**6. What is STOMP and why use it over raw WebSocket?**
-STOMP is a simple text frame protocol (CONNECT, SUBSCRIBE, SEND, MESSAGE, ERROR) on top of the socket. Raw WebSocket gives you bytes; STOMP gives destinations, subscriptions, headers, heartbeats and a message-broker model, and Spring maps `@MessageMapping` / `@SendTo` onto it much like controllers.
+**7. How is login protected against user enumeration?**
+Unknown email runs `matches` against a dummy BCrypt hash and both failures throw `InvalidCredentialsException` with the same message, so neither the body nor the timing differs (`AuthService`).
 
-**7. What does the simple broker do, and what are its limits?**
-`enableSimpleBroker("/topic", "/queue")` is an in-memory broker inside the app: it tracks subscriptions and fans out MESSAGE frames. No persistence, no replay, no clustering. If the app restarts, subscriptions and in-flight frames are gone, which is why the REST history endpoint is the source of truth and clients gap-fill after reconnect.
+## WebSocket and STOMP
 
-**8. Fatal vs non-fatal errors on the socket.**
-Two paths. (a) An exception in `StompAuthInterceptor.preSend` (unauthenticated, not a member, bad destination, expired token) is a protocol-level rejection: Spring sends a STOMP `ERROR` frame and closes the socket, the client must reconnect. (b) An exception inside the `@MessageMapping` handler (blank content, not a member of a room that was valid at SUBSCRIBE time, room deleted) goes to `WebSocketExceptionHandler`, which sends a `WsError{type, detail}` to `/user/queue/errors` for that user only. The socket stays open. The smoke test shows (b): a blank message yields `VALIDATION` and the session remains connected.
+**8. Why STOMP rather than raw WebSocket?**
+STOMP adds destinations, subscriptions, headers and heartbeats on top of bytes, and Spring maps `@MessageMapping`/`@SendTo` onto it like controllers.
 
-**9. Why is `setPreserveReceiveOrder` left `false`?**
-With it `true`, Spring 7.1 swallows exceptions thrown by the channel interceptor, so rejections would no longer produce the fatal ERROR frame (documented in LEARNING_NOTES). `setPreservePublishOrder(true)` is on, which keeps broker delivery in publish order. The cost: two messages from different senders handled on different inbound threads can be persisted/broadcast in either order; `seq` (assigned by the DB) is the authoritative order.
+**9. What does the simple broker do, and what are its limits?**
+`enableSimpleBroker("/topic", "/queue")` is an in-memory broker in the app JVM. No persistence, replay or clustering. After a restart subscriptions are gone, so REST history is the source of truth and clients gap-fill.
 
-**10. Why broadcast after commit?**
-`ChatMessageController.send` returns the DTO from `MessageService.send`, which is `@Transactional`; `@SendTo` runs after the method returns, i.e. after commit. So nobody ever sees a message that later rolls back. Join/leave events use the same idea explicitly: `MembershipService` publishes `RoomMembershipChanged` and `RoomEventBroadcaster` handles it with `@TransactionalEventListener(AFTER_COMMIT)`, so a rolled-back join emits no phantom event.
+**10. Fatal vs non-fatal errors.**
+An exception from `StompAuthInterceptor` (no/invalid/expired token, unknown destination, not a member at SUBSCRIBE) becomes a STOMP `ERROR` frame and the server closes the socket. An exception inside the `@MessageMapping` path goes to `WebSocketExceptionHandler` and reaches only the sender on `/user/queue/errors` as `WsError` (`VALIDATION`, `FORBIDDEN`, `NOT_FOUND`, `BUSY`, `INTERNAL`); the socket stays open.
 
-## Data access
+**11. Why broadcast after commit?**
+`MessageService.send` is `@Transactional`; `@SendTo` on `ChatMessageController.send` runs after it returns, i.e. after commit, so nobody sees a rolled-back message. Join/leave events use `@TransactionalEventListener(AFTER_COMMIT)` in `RoomEventBroadcaster` for the same reason.
 
-**11. How are join/leave made idempotent and race-safe?**
-Join is a native `INSERT ... ON CONFLICT DO NOTHING` (`RoomMemberRepository`); the affected row count tells the service whether anything changed, and only then does it publish the event. Two concurrent joins by the same user cannot both insert, and neither raises a unique-violation exception (which would poison the transaction). Leave is a bulk `DELETE` with the same row-count logic. Repeating a request is a 204 with no event.
+**12. Why is `setPreserveReceiveOrder` false, and why is the receive order off?**
+In Spring 7.1 enabling it wraps the inbound channel in a decorator that catches and logs exceptions from interceptors, so rejections would produce no `ERROR` frame and clients would hang. With it off, inbound frames run on a thread pool. `MessageService.send` serializes same-room writers (so `seq` equals commit order), but the broadcast happens after commit on whichever thread finished, so a client can see frames slightly out of `seq` order. `setPreservePublishOrder(true)` only keeps publish order. Contract: clients sort and dedupe by `seq`.
 
-**12. Where did you avoid N+1, and how?**
-Three techniques. `@EntityGraph(attributePaths = "createdBy")` on the room queries fetches the creator in the same SQL instead of one query per room. Constructor projections (`select new MessageRow(...)`, `MemberResponse`) join the sender and read only the needed columns, so history is one query with no lazy loads (and `open-in-view` is off, so a stray lazy access would fail loudly rather than hide). `ChatMessageResponse.from(Message)` is only used where the entity is already loaded inside the transaction.
+## Data and pagination
 
-**13. Offset vs keyset pagination, and why keyset for messages?**
-`OFFSET n` makes the database walk and discard n rows, so page cost grows with depth, and inserts between requests shift the window (duplicates or skips). Keyset (`where seq < :before order by seq desc limit n`) uses `idx_messages_room_seq (room_id, seq DESC)` to seek straight to the cursor, constant cost, stable under inserts. It fits a chat where new rows arrive constantly. Limitation: you can't jump to "page 7". Implementation detail: fetch `limit + 1` rows to compute `hasMore`, then return the page in ascending order.
+**13. How are join/leave idempotent and race-safe?**
+`RoomMemberRepository.insertIfAbsent` is `INSERT ... ON CONFLICT DO NOTHING`; the row count says whether anything changed and only then does `MembershipService` publish an event. Concurrent joins cannot raise a unique violation (which would abort the Postgres transaction). Leave is a `DELETE` with the same logic.
 
-**14. Why a separate `seq` column rather than ordering by `created_at` or the UUID?**
-`seq` is a `BIGINT GENERATED ALWAYS AS IDENTITY`, unique and monotonically increasing, so it is a total order with no ties (timestamps can collide, UUIDs are unordered). It is the cursor for pagination and for gap-fill. Honest caveat: identity values are assigned at insert, not at commit, so under concurrent senders a lower `seq` can commit after a higher one. A client that gap-fills with `?after=<higher>` in that tiny window could miss the lower one. Mitigations are listed in ARCHITECTURE (per-room sequence under a lock, or allocating at commit).
+**14. Where did you avoid N+1?**
+`@EntityGraph(attributePaths = "createdBy")` on the room queries; constructor projections (`MessageRow`, `MemberResponse`) for history and members, which select only the needed columns. `open-in-view` is off, so a stray lazy access would fail loudly. `RoomIntegrationTest` checks statement counts with Hibernate statistics.
 
-**15. How does reconnect work without losing or duplicating messages?**
-Subscribe first, then fetch `GET /messages?after=<lastSeqSeen>`. Anything sent after the subscription arrives live; anything before it is in the REST page; the overlap (a message in both) is deduplicated by `seq`. If the order were reversed (fetch, then subscribe) there would be a window where messages are neither fetched nor delivered. `after` and `before` are mutually exclusive (400).
+**15. Offset vs keyset pagination?**
+Offset makes the DB walk and discard rows (cost grows with depth) and shifts under inserts. Keyset (`seq < :before ... LIMIT n+1`) seeks via `idx_messages_room_seq (room_id, seq DESC)`, has constant cost and is stable while messages arrive. Cost: no jumping to page N. Rooms use offset paging (`PagedResponse` with totals).
+
+**16. Why a `seq` column instead of `created_at` or the UUID?**
+`seq` is `GENERATED ALWAYS AS IDENTITY` and UNIQUE: a total order with no ties, usable as a cursor. Timestamps tie; random UUIDs have no order. Gaps from rollbacks are fine.
+
+**17. Identity `seq` is assigned at insert, visible at commit. How do you stop gap-fill skipping messages?**
+Without coordination seq 10 can commit after seq 11 and a client's `?after=11` cursor skips 10 forever. `MessageService.send` first takes `ChatRoomRepository.findByIdForUpdate` (`PESSIMISTIC_WRITE`), so same-room senders queue until the previous commit and `seq` order equals commit order; other rooms are unaffected. Cost: one short transaction at a time per room, and a 3 s lock timeout reported as `BUSY`. `RoomLockIntegrationTest` verifies commit order via `pg_xact_commit_timestamp`.
+
+**18. Pessimistic vs optimistic locking?**
+Optimistic (`@Version`) detects conflicts at commit and makes the loser retry: cheap when conflicts are rare. All senders to one room conflict by design, and the problem is ordering of inserts, not lost updates, so queuing on the row (pessimistic) is simpler and avoids retry storms. The lock must be taken first, held briefly and given a timeout. The lock query cannot use an entity graph (Postgres rejects `FOR UPDATE` on an outer join's nullable side).
+
+**19. How does reconnect avoid loss and duplicates?**
+Subscribe first, then `GET ...?after=<lastSeq>` (repeat while `hasMore`), then dedupe and sort by `seq`. Fetch-then-subscribe would leave an undetectable gap; subscribe-then-fetch can only overlap, and `seq` detects overlap.
 
 ## Caches and concurrency
 
-**16. How do `StompSessionRegistry` and `RoomMembershipCache` stay coherent?**
-Both are `ConcurrentHashMap`s used on every outbound frame, so reads must be cheap. The registry is written when CONNECT is accepted and removed on `SessionDisconnectEvent`. The membership cache loads a room's member set lazily from the DB on first use, then is updated only by `RoomMembershipChanged` after commit, using `computeIfPresent` (rooms not in the cache are untouched and load fresh later, so there is no read-modify-write race on absent keys). Because updates are after commit, the cache never reflects an uncommitted state. Window: a frame already past the outbound interceptor when a leave commits may still be written (visible in the smoke test: the leaver sees their own `LEFT` event).
+**20. How do `StompSessionRegistry` and `RoomMembershipCache` stay coherent?**
+Both are `ConcurrentHashMap`s read on every outbound frame. The registry is written on accepted CONNECT and removed on `SessionDisconnectEvent`. The cache loads a room lazily with `computeIfAbsent` and is updated only by committed `RoomMembershipChanged` events via `computeIfPresent`: an uncached room is untouched and loads committed state later, so a one-user partial set can never pass for the full list. `@Order(0)` on the cache listener (broadcaster is `@Order(1)`) removes the leaver before `LEFT` goes out. Residual race: a frame already past the outbound interceptor when a leave commits can still be written.
 
-**17. What are the single-instance limits, and how would you scale out?**
-Everything in memory is per-process: the simple broker (subscriptions and fan-out), `StompSessionRegistry`, `RoomMembershipCache`. A second instance would not deliver to the first's sessions, and cache updates would not cross nodes. Scaling path: (1) replace the simple broker with a broker relay (RabbitMQ or ActiveMQ STOMP) via `enableStompBrokerRelay`, so all nodes publish to and consume from one broker; (2) put the membership data in a shared cache (Redis) or invalidate via pub/sub; (3) keep REST stateless behind a load balancer (JWT already allows it); WebSockets need no sticky sessions once the broker is shared, though they help reconnects. Also bound the caches and add rate limiting per user.
+**21. How would you scale to multiple instances?**
+Everything in memory is per process: simple broker, registry, cache. Replace the broker with `enableStompBrokerRelay` (RabbitMQ/ActiveMQ) so all nodes share subscriptions and fan-out; move membership to a shared cache (Redis) or invalidate via pub/sub; REST is already stateless behind a load balancer (JWT). The per-room `FOR UPDATE` already works across instances because it lives in Postgres. Also bound the caches and add rate limiting.
 
-## Testing
+## Testing and operations
 
-**18. What is the testing strategy?**
-Layers: plain JUnit + Mockito for services and interceptors (fast, branchy logic), `@WebMvcTest` controller tests with MockMvc for validation and error shapes, and full `@SpringBootTest` integration tests against a real `postgres:16` from Testcontainers (started once in a static block and wired through `@DynamicPropertySource`). Migrations run for real, so Flyway-vs-entity drift (`ddl-auto: validate`) fails the tests. 177 tests, 94% line coverage (service package 99%).
+**22. What is the testing strategy?**
+Mockito unit tests for services and interceptors, `@WebMvcTest` for controllers (validation and error shapes), `@SpringBootTest` integration tests against a Testcontainers `postgres:16` (Flyway runs for real). 177 tests; JaCoCo 96.1% lines / 85.6% branches.
 
-**19. How do you test WebSocket behaviour?**
-Spring's `WebSocketStompClient` against a random-port server (`RANDOM_PORT`) with a real JWT in the CONNECT headers: tests assert on frames received (blocking queues and latches with timeouts rather than sleeps), including the negative cases: no token, wrong room, expired token, blank content producing `VALIDATION` on `/user/queue/errors`, and a former member receiving nothing. Outside the JVM, `tools/stomp-demo/smoke.mjs` does the same against the Docker image with a different client stack, which also verifies packaging, config and the health endpoint.
+**23. How do you test WebSocket behaviour and concurrency?**
+`WebSocketStompClient` against a `RANDOM_PORT` server with real JWTs; waiting uses queues and latches with timeouts, not `Thread.sleep`. `multiSenderOrdering` publishes 5 senders x 20 messages with 3 receivers and asserts no loss, no duplicates, and identical `seq` sets; assertions are on invariants, not timing. `tools/stomp-demo/smoke.mjs` repeats a scenario against the Docker image with a different client stack.
 
-**20. How do you test concurrency and ordering?**
-`ReconnectAndOrderingIntegrationTest.multiSenderOrdering` has 5 senders x 20 messages published at once from a thread pool, with 3 receivers. It asserts each receiver gets all 100 messages, with unique `seq` values and no extra or duplicate delivery (a short poll for strays), and that all receivers saw the same set of `seq`s. A separate test, `reconnectGapFillSubscribeFirstThenFetchAfterLastSeq`, checks that gap-fill returns exactly the missed messages. The assertions are on invariants (no loss, no duplicate, same set everywhere) rather than on timing, which keeps them from being flaky. Note it checks the set, not that arrival order equals `seq` order: under concurrent senders those can differ (see Q9, Q14). The cache classes have plain unit tests (load once, update on events, uncached rooms untouched) but no multi-threaded stress test, which is a fair gap to admit.
+**24. What does the Docker setup do and what is not production-ready?**
+Multi-stage build with layered extraction (a code change rebuilds one small layer), JRE-only non-root image, `MaxRAMPercentage=75`. Compose waits for Postgres health, requires `JWT_SECRET`, health-checks `/actuator/health`; graceful shutdown is 20 s. Not production-ready: no TLS, simple broker, unbounded cache, no rate limiting, secrets via env, public Swagger.
 
-## Operations
+**25. Why `saveAndFlush` and constraint-name mapping instead of an `existsBy` pre-check?**
+A pre-check is racy; the DB unique index is the only authority. `UserService.register` is deliberately not `@Transactional` so the flush fails inside its try/catch, where the violation is mapped by index name to a 409. `RoomService.create` is transactional but translates and stops, which is safe; continuing after a failed statement is not (Postgres aborts the transaction).
 
-**21. What does the Docker setup do, and what is production-ready about it?**
-Multi-stage build: dependencies cached with `dependency:go-offline`, Spring Boot layered extraction (`-Djarmode=tools extract --layers --launcher`) so a code change only rebuilds the small `application` layer, JRE-only final image, non-root user, `MaxRAMPercentage=75` so the heap follows the container limit. Compose waits on the database health check, `JWT_SECRET` is mandatory, `/actuator/health` (status only) backs the container health check, and `server.shutdown=graceful` (20 s) lets in-flight requests finish on SIGTERM. Not production-ready yet: HTTP only (terminate TLS at a proxy), simple broker, unbounded caches, no rate limiting, secrets via env instead of a secret manager.
+## Walk me through the system
 
-**22. Identity `seq` can commit out of order. How do you stop gap-fill from skipping messages, and what does it cost?**
-`seq` is assigned at insert but becomes visible at commit, so a reader may see seq 11 while seq 10 is still uncommitted and move its `?after=` cursor past 10 forever. Fix: `send` starts with `SELECT ... FOR UPDATE` on the room row (`@Lock(PESSIMISTIC_WRITE)`), so same-room senders queue until the previous one commits and seq order equals commit order; different rooms lock different rows and stay parallel. Cost: per-room throughput is bounded by one short transaction at a time, and a lock wait needs a cap (`jakarta.persistence.lock.timeout`, 3 s) that is reported to the client as a retryable `BUSY` error. Alternatives: a per-room counter column (same lock, different mechanism), advisory locks, or a gap-tolerant reader that re-reads a trailing window. Tested with `track_commit_timestamp` and `pg_xact_commit_timestamp(xmin)`: 10 same-room senders holding 200 ms each took ~2.2 s (serialized), 10 different-room senders ~0.23 s.
+"It's a Spring Boot 4 chat backend on Java 21 with PostgreSQL and Flyway. Users register and log in over REST and get an HS256 JWT; a security filter validates it on every request and a stateless chain means no sessions. They create and join rooms; membership is a composite-key table and joins are idempotent upserts. For live chat, clients open a WebSocket to `/ws` and send the same token in the STOMP CONNECT frame, because browsers can't set headers on the handshake. An inbound interceptor authenticates, checks token expiry on every send and subscribe, and checks room membership on subscribe, deny by default. A send goes to `/app/chat/{room}`: one transaction takes a row lock on the room so sequence numbers match commit order, checks membership, saves the message and reads back a database-assigned `seq`. After commit the result is broadcast through the in-memory broker to `/topic/rooms/{room}`, and an outbound interceptor re-checks every frame against a cached membership view and the session's token expiry. Business errors come back privately on `/user/queue/errors`; protocol violations close the socket. History is a REST keyset-paginated endpoint on `seq`, and `?after=` lets a reconnecting client fill the gap: subscribe first, fetch, dedupe by `seq`. It ships as a layered Docker image with compose, health checks and graceful shutdown, covered by 177 tests including Testcontainers, STOMP and concurrency tests. The known limits are single instance, no refresh tokens and no rate limiting, each with a clear fix."

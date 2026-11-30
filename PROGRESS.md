@@ -9,5 +9,5 @@
 5. **Room membership (join / leave / list participants; creator auto-joins)** — DONE
 6. **WebSocket + STOMP + JWT on CONNECT** — DONE
 7. **Live messaging (persist + broadcast + join/leave events, private errors)** — DONE
-8. **Message history pagination (REST, keyset cursor on `seq`)** — IN PROGRESS
+8. **Message history pagination (REST, keyset cursor on `seq`)** — DONE
 9. Hardening (concurrency / ordering / reconnection / authorization tests, Docker, deferred fixes)

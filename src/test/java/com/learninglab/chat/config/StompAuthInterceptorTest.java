@@ -16,7 +16,11 @@ import org.springframework.security.oauth2.jwt.JwtValidationException;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 
 import java.security.Principal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 
@@ -32,6 +36,8 @@ class StompAuthInterceptorTest {
 
     private final JwtDecoder decoder = mock(JwtDecoder.class);
     private final MembershipService membership = mock(MembershipService.class);
+    private static final Instant NOW = Instant.parse("2026-01-01T12:00:00Z");
+    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private StompAuthInterceptor interceptor;
 
     private final UUID userId = UUID.randomUUID();
@@ -39,7 +45,7 @@ class StompAuthInterceptorTest {
 
     @BeforeEach
     void setUp() {
-        interceptor = new StompAuthInterceptor(decoder, membership);
+        interceptor = new StompAuthInterceptor(decoder, membership, clock);
     }
 
     private Jwt jwt() {
@@ -57,6 +63,8 @@ class StompAuthInterceptorTest {
         }
         if (user != null) {
             accessor.setUser(user);
+            // what CONNECT stored for this session: token valid for another minute
+            accessor.setSessionAttributes(new HashMap<>(Map.of(StompAuthInterceptor.EXPIRES_AT_ATTR, NOW.plusSeconds(60))));
         }
         accessor.setLeaveMutable(true);
         return MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
@@ -203,5 +211,48 @@ class StompAuthInterceptorTest {
     void disconnectWithoutUserIsAllowed() {
         Message<?> in = frame(StompCommand.DISCONNECT, null, null, null);
         assertThat(interceptor.preSend(in, null)).isSameAs(in);
+    }
+
+    private Message<?> frameWithExp(StompCommand command, String destination, Instant exp) {
+        Message<byte[]> m = frame(command, destination, null, user());
+        StompHeaderAccessor a = MessageHeaderAccessor.getAccessor(m, StompHeaderAccessor.class);
+        a.getSessionAttributes().put(StompAuthInterceptor.EXPIRES_AT_ATTR, exp);
+        return m;
+    }
+
+    @Test
+    void connectStoresTokenExpiryInSessionAttributes() {
+        Instant exp = NOW.plusSeconds(60);
+        when(decoder.decode("tok")).thenReturn(Jwt.withTokenValue("tok").header("alg", "HS256")
+                .subject(userId.toString()).issuedAt(NOW).expiresAt(exp).build());
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
+        accessor.addNativeHeader("Authorization", "Bearer tok");
+        accessor.setSessionAttributes(new HashMap<>());
+        accessor.setLeaveMutable(true);
+
+        interceptor.preSend(MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders()), null);
+
+        assertThat(accessor.getSessionAttributes()).containsEntry(StompAuthInterceptor.EXPIRES_AT_ATTR, exp);
+    }
+
+    @Test
+    void sendWithExpiredTokenIsRejected() {
+        Message<?> in = frameWithExp(StompCommand.SEND, "/app/rooms/" + roomId + "/send", NOW.minusSeconds(1));
+        assertThatThrownBy(() -> interceptor.preSend(in, null))
+                .isInstanceOf(MessagingException.class).hasMessage("Token expired, reconnect with a new token");
+    }
+
+    @Test
+    void sendWithUnexpiredTokenIsAllowed() {
+        Message<?> in = frameWithExp(StompCommand.SEND, "/app/rooms/" + roomId + "/send", NOW.plusSeconds(1));
+        assertThat(interceptor.preSend(in, null)).isSameAs(in);
+    }
+
+    @Test
+    void subscribeWithExpiredTokenIsRejectedBeforeMembershipCheck() {
+        Message<?> in = frameWithExp(StompCommand.SUBSCRIBE, "/topic/rooms/" + roomId, NOW.minusSeconds(1));
+        assertThatThrownBy(() -> interceptor.preSend(in, null))
+                .isInstanceOf(MessagingException.class).hasMessage("Token expired, reconnect with a new token");
+        verify(membership, never()).isMember(any(), any());
     }
 }

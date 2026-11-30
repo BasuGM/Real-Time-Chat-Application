@@ -17,6 +17,9 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.stereotype.Component;
 
 import java.security.Principal;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,11 +38,15 @@ public class StompAuthInterceptor implements ChannelInterceptor {
     private static final String USER_ERRORS = "/user/queue/errors";
 
     private final JwtDecoder jwtDecoder;
-    private final MembershipService membershipService;
+    static final String EXPIRES_AT_ATTR = "jwtExpiresAt";
 
-    public StompAuthInterceptor(JwtDecoder jwtDecoder, MembershipService membershipService) {
+    private final MembershipService membershipService;
+    private final Clock clock;
+
+    public StompAuthInterceptor(JwtDecoder jwtDecoder, MembershipService membershipService, Clock clock) {
         this.jwtDecoder = jwtDecoder;
         this.membershipService = membershipService;
+        this.clock = clock;
     }
 
     @Override
@@ -59,6 +66,9 @@ public class StompAuthInterceptor implements ChannelInterceptor {
         }
         if (user == null) {
             throw reject("Authentication required", null, command);
+        }
+        if (StompCommand.SUBSCRIBE.equals(command) || StompCommand.SEND.equals(command)) {
+            checkNotExpired(accessor, user.getName(), command);
         }
         if (StompCommand.SUBSCRIBE.equals(command)) {
             checkSubscribe(accessor, user.getName());
@@ -80,9 +90,24 @@ public class StompAuthInterceptor implements ChannelInterceptor {
             Jwt jwt = jwtDecoder.decode(header.substring(7).trim());
             JwtAuthenticationToken auth = new JwtAuthenticationToken(jwt);
             accessor.setUser(auth);
+            Map<String, Object> attrs = accessor.getSessionAttributes();
+            if (attrs != null && jwt.getExpiresAt() != null) {
+                attrs.put(EXPIRES_AT_ATTR, jwt.getExpiresAt());
+            }
             log.info("STOMP CONNECT accepted for user {}", auth.getName());
         } catch (JwtException e) {
             throw reject("Invalid or expired token", null, StompCommand.CONNECT);
+        }
+    }
+
+    private void checkNotExpired(StompHeaderAccessor accessor, String userId, StompCommand command) {
+        Map<String, Object> attrs = accessor.getSessionAttributes();
+        Object exp = attrs == null ? null : attrs.get(EXPIRES_AT_ATTR);
+        if (!(exp instanceof Instant expiresAt)) {
+            throw reject("Authentication required", userId, command);
+        }
+        if (clock.instant().isAfter(expiresAt)) {
+            throw reject("Token expired, reconnect with a new token", userId, command);
         }
     }
 

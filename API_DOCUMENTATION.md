@@ -14,7 +14,7 @@ Base URL `http://localhost:8080`. JSON everywhere. Interactive docs: `/swagger-u
 | DELETE | `/api/rooms/{id}/members/me` | Bearer JWT | 204 (no body) |
 | GET | `/api/rooms/{id}/members` | Bearer JWT (room member) | 200 `[MemberResponse]` |
 
-Register body: `{"username","email","password"}`. Login body: `{"email","password"}`.
+Register body: `{"username","email","password"}`. Usernames are unique case-insensitively (`Alice_1` blocks `alice_1`) but keep the casing they were registered with. Login body: `{"email","password"}`.
 Send the token as `Authorization: Bearer <accessToken>`.
 
 ## Rooms
@@ -64,7 +64,7 @@ Errors: 400 `Validation failed` with `errors.limit` / `errors.before` for out-of
 | SEND | other `/app/**` | passes the interceptor, but no handler exists |
 | SEND | anything else, e.g. `/topic/...` | rejected: clients cannot publish to topics directly |
 
-- **Interceptor errors (fatal):** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated only at CONNECT; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
+- **Interceptor errors (fatal):** a rejected frame gets a STOMP `ERROR` frame whose `message` header is one of `Authentication required`, `Invalid or expired token`, `Token expired, reconnect with a new token`, `Unknown destination`, `You are not a member of this room`; the server then **closes the WebSocket**, so reconnect (with a fresh `CONNECT`) to continue. A non-existent room counts as "not a member". The token is validated at CONNECT and its expiry is re-checked on every SEND and SUBSCRIBE: once it has expired the next such frame gets the `Token expired...` ERROR and the socket closes, so the client must log in again and reconnect; membership is checked at SUBSCRIBE time only (leaving a room does not drop an existing subscription yet).
 - Heartbeats: 10 s in both directions.
 
 ### Sending and receiving messages (M7)
@@ -155,7 +155,8 @@ All errors are RFC 9457 `application/problem+json`: `{"status","title","detail"}
 | 404 | token valid but user no longer exists | `User not found` |
 | 404 | no room with that id | `Room not found` |
 | 409 | duplicate room name (case-insensitive) | `Room name already exists` |
-| 409 | duplicate username / email | `Username is already taken` / `Email is already registered` |
+| 404 / 405 / 415 | unknown path / wrong method / wrong Content-Type | Spring's standard `application/problem+json` body |
+| 409 | duplicate username (case-insensitive) / email | `Username is already taken` / `Email is already registered` |
 
 401 responses carry `WWW-Authenticate: Bearer`; a rejected token adds `error="invalid_token"`.
 Note: a malformed `Authorization: Bearer ...` header is rejected with 401 even on public endpoints such as login.

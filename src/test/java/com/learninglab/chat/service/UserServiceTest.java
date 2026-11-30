@@ -67,7 +67,7 @@ class UserServiceTest {
         when(passwordEncoder.encode(any())).thenReturn("hash");
         when(userRepository.saveAndFlush(any(User.class))).thenThrow(new DataIntegrityViolationException(
                 "could not execute statement",
-                new RuntimeException("ERROR: duplicate key value violates unique constraint \"uk_users_username\"")));
+                new RuntimeException("ERROR: duplicate key value violates unique constraint \"uk_users_username_lower\"")));
 
         assertThatThrownBy(() -> service().register(new RegisterRequest("alice", "a@x.com", "secret123")))
                 .isInstanceOf(DuplicateUserException.class)

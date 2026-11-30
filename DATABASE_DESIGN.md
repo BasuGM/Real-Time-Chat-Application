@@ -6,10 +6,12 @@ PostgreSQL 16; schema owned by Flyway (`src/main/resources/db/migration`), Hiber
 | Column | Type | Notes |
 |---|---|---|
 | id | UUID | PK |
-| username | VARCHAR(30) | NOT NULL, `uk_users_username` UNIQUE |
+| username | VARCHAR(30) | NOT NULL, unique case-insensitively via `uk_users_username_lower` on `lower(username)` (V5; replaced the V1 constraint `uk_users_username`); original casing is kept for display |
 | email | VARCHAR(254) | NOT NULL, `uk_users_email` UNIQUE (stored lowercased) |
 | password_hash | VARCHAR(60) | NOT NULL, BCrypt |
 | created_at | TIMESTAMPTZ | NOT NULL, default `now()` |
+
+V5 (`username_case_insensitive`) first runs a `DO` block that aborts the migration with a message listing any usernames that collide under `lower()`, so rename those rows by hand and re-run; then it drops the old constraint and creates the unique index.
 
 ## chat_rooms (V2)
 | Column | Type | Notes |

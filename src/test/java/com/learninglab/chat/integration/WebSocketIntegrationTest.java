@@ -11,6 +11,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.messaging.converter.JacksonJsonMessageConverter;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.messaging.simp.stomp.StompFrameHandler;
 import org.springframework.messaging.simp.stomp.StompHeaders;
 import org.springframework.messaging.simp.stomp.StompSession;
@@ -27,6 +32,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -65,6 +71,10 @@ class WebSocketIntegrationTest {
     ChatRoomRepository roomRepository;
     @Autowired
     UserRepository userRepository;
+    @Autowired
+    JwtEncoder jwtEncoder;
+    @Autowired
+    com.learninglab.chat.config.JwtProperties jwtProperties;
 
     private final HttpClient http = HttpClient.newHttpClient();
     private WebSocketStompClient stompClient;
@@ -252,6 +262,43 @@ class WebSocketIntegrationTest {
         BlockingQueue<Map<String, Object>> received = subscribe(sessionB2, destination);
         assertThat(awaitBroadcast(destination, received)).containsEntry("text", "hello");
         sessionB2.disconnect();
+    }
+
+    @Test
+    void sendAfterTokenExpiryGetsErrorFrameAndSessionCloses() throws Exception {
+        String longLived = tokenFor("alice");
+        String userId = JsonPath.read(rest("GET", "/api/users/me", longLived, null), "$.id");
+        String roomId = createRoom(longLived);
+
+        Instant now = Instant.now();
+        String shortLived = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(),
+                JwtClaimsSet.builder().issuer(jwtProperties.issuer()).subject(userId).issuedAt(now).expiresAt(now.plusSeconds(3)).build()))
+                .getTokenValue();
+
+        Recorder rec = new Recorder();
+        StompSession session = connect(rec, shortLived);
+        assertThat(rec.next()).isEqualTo("CONNECTED");
+
+        // Before expiry a SEND is accepted: the session stays up.
+        session.send("/app/chat/" + roomId, Map.of("content", "before"));
+
+        // Wait for the token to expire, then keep sending until the server rejects the frame.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String event = null;
+        while (System.nanoTime() < deadline && session.isConnected()) {
+            try {
+                session.send("/app/chat/" + roomId, Map.of("content", "after"));
+            } catch (Exception closed) {
+                break;
+            }
+            event = rec.events.poll(500, TimeUnit.MILLISECONDS);
+            if (event != null) {
+                break;
+            }
+        }
+        assertThat(event).isEqualTo("ERROR:Token expired, reconnect with a new token");
+        assertThat(rec.next()).isEqualTo("TRANSPORT_ERROR:ConnectionLostException");
+        assertThat(session.isConnected()).isFalse();
     }
 
     /**

@@ -137,3 +137,12 @@ Constraint annotations directly on `@RequestParam`/`@PathVariable` (`@Min`, `@Ma
 
 ## Planner and skewed data
 In a throwaway experiment with one room holding all rows, Postgres ignored `idx_messages_room_seq` and used the global `seq` index, because the `room_id` filter removes nothing. Always check EXPLAIN on realistic data distribution before concluding an index is (un)used.
+
+## Migrating data under a new constraint
+Tightening a constraint (username unique ignoring case) can fail on data that already violates it, and a bare index error says nothing useful. V5 checks first (`GROUP BY lower(username) HAVING count(*) > 1`) and `RAISE EXCEPTION`s with the conflicting names, so a failed deploy tells you what to fix. Postgres DDL is transactional, so a failed V5 leaves the schema untouched. The duplicate-key mapping in `UserService` matches by constraint/index name, so it had to be renamed to `uk_users_username_lower` too.
+
+## ResponseEntityExceptionHandler hooks vs @ExceptionHandler
+Extending `ResponseEntityExceptionHandler` gives ProblemDetail handling for all of Spring MVC's own exceptions (404, 405, 415, ...). To customise one, override its protected `handleXxx` hook and return `handleExceptionInternal(...)`, rather than declaring a second `@ExceptionHandler` for the same type (that is an ambiguous-mapping error). Our own domain exceptions and the catch-all stay as `@ExceptionHandler`s, and the old "if it is an ErrorResponse, return its body" pass-through in the catch-all is no longer needed.
+
+## Per-frame token expiry on open STOMP sessions
+A JWT is only checked at CONNECT, so a socket would outlive its token forever. The interceptor stores `exp` in the STOMP session attributes at CONNECT and compares it with the injected `Clock` on every SEND and SUBSCRIBE (a missing value is rejected too: deny by default). It is a cheap in-memory comparison, no decoding per frame. Frames that are neither (heartbeats, DISCONNECT) are not checked, and an idle session is not proactively closed; the next SEND/SUBSCRIBE finds out.

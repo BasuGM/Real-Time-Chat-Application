@@ -16,7 +16,7 @@ import java.util.UUID;
 @Service
 public class UserService {
 
-    private static final String USERNAME_CONSTRAINT = "uk_users_username";
+    private static final String USERNAME_CONSTRAINT = "uk_users_username_lower";
     private static final String EMAIL_CONSTRAINT = "uk_users_email";
 
     private final UserRepository userRepository;

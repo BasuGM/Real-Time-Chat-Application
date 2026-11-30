@@ -103,6 +103,44 @@ class AuthIntegrationTest {
         assertThat(userRepository.count()).isEqualTo(1);
     }
 
+    @Test
+    void duplicateUsernameInDifferentCaseReturns409AndKeepsOriginalCasing() throws Exception {
+        register("Alice_1", "alice@example.com", "secret123").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.username").value("Alice_1"));
+
+        register("alice_1", "other@example.com", "secret123")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Username is already taken"));
+        assertThat(userRepository.count()).isEqualTo(1);
+        assertThat(userRepository.findAll().get(0).getUsername()).isEqualTo("Alice_1");
+    }
+
+    @Test
+    void unknownPathReturns404ProblemJson() throws Exception {
+        mockMvc.perform(get("/api/does-not-exist")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt()))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
+    void wrongMethodReturns405ProblemJson() throws Exception {
+        mockMvc.perform(get("/api/auth/login")
+                        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt()))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(405));
+    }
+
+    @Test
+    void wrongContentTypeReturns415ProblemJson() throws Exception {
+        mockMvc.perform(post("/api/auth/register").contentType(MediaType.TEXT_PLAIN).content("hello"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(415));
+    }
+
     private ResultActions login(String email, String password) throws Exception {
         String body = """
                 {"email":"%s","password":"%s"}""".formatted(email, password);

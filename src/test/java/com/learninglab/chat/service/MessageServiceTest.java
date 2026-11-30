@@ -1,6 +1,8 @@
 package com.learninglab.chat.service;
 
 import com.learninglab.chat.dto.ChatMessageResponse;
+import com.learninglab.chat.dto.MessagePage;
+import com.learninglab.chat.dto.MessageRow;
 import com.learninglab.chat.entity.ChatRoom;
 import com.learninglab.chat.entity.Message;
 import com.learninglab.chat.entity.User;
@@ -16,15 +18,19 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Limit;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -92,5 +98,95 @@ class MessageServiceTest {
 
         assertThatThrownBy(() -> service.send(roomId, senderId, "hi")).isInstanceOf(RoomNotFoundException.class);
         verify(messageRepository, never()).saveAndFlush(any());
+    }
+
+    // ---- history ----
+
+    private MessageRow row(long seq) {
+        return new MessageRow(UUID.randomUUID(), seq, roomId, senderId, "bob", "m" + seq, Instant.EPOCH);
+    }
+
+    /** Rows as the DB returns them: seq DESC, from {@code top} down, {@code count} rows. */
+    private List<MessageRow> rowsDesc(long top, int count) {
+        List<MessageRow> rows = new ArrayList<>();
+        for (long s = top; s > top - count; s--) {
+            rows.add(row(s));
+        }
+        return rows;
+    }
+
+    private void asMember() {
+        when(roomRepository.existsById(roomId)).thenReturn(true);
+        when(memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)).thenReturn(true);
+    }
+
+    @Test
+    void historyHasMoreWhenExtraRowReturnedAndDropsIt() {
+        asMember();
+        when(messageRepository.findNewest(roomId, Limit.of(4))).thenReturn(rowsDesc(10, 4)); // limit 3 + 1
+
+        MessagePage page = service.history(roomId, senderId, null, 3);
+
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.messages()).extracting(ChatMessageResponse::seq).containsExactly(8L, 9L, 10L);
+    }
+
+    @Test
+    void historyHasNoMoreWhenRowsFitInLimit() {
+        asMember();
+        when(messageRepository.findNewest(roomId, Limit.of(4))).thenReturn(rowsDesc(10, 3)); // exactly limit
+
+        MessagePage page = service.history(roomId, senderId, null, 3);
+
+        assertThat(page.hasMore()).isFalse();
+        assertThat(page.messages()).hasSize(3);
+    }
+
+    @Test
+    void historyIsAscendingAndNextBeforeIsOldestSeqAndMapsFields() {
+        asMember();
+        when(messageRepository.findBefore(eq(roomId), eq(50L), eq(Limit.of(4)))).thenReturn(rowsDesc(49, 4));
+
+        MessagePage page = service.history(roomId, senderId, 50L, 3);
+
+        assertThat(page.messages()).extracting(ChatMessageResponse::seq).containsExactly(47L, 48L, 49L);
+        assertThat(page.nextBefore()).isEqualTo(47L);
+        ChatMessageResponse first = page.messages().get(0);
+        assertThat(first.roomId()).isEqualTo(roomId);
+        assertThat(first.sender().id()).isEqualTo(senderId);
+        assertThat(first.sender().username()).isEqualTo("bob");
+        assertThat(first.content()).isEqualTo("m47");
+        verify(messageRepository, never()).findNewest(any(), any());
+    }
+
+    @Test
+    void historyOfEmptyRoomIsEmptyWithNullCursor() {
+        asMember();
+        when(messageRepository.findNewest(roomId, Limit.of(51))).thenReturn(List.of());
+
+        MessagePage page = service.history(roomId, senderId, null, 50);
+
+        assertThat(page.messages()).isEmpty();
+        assertThat(page.nextBefore()).isNull();
+        assertThat(page.hasMore()).isFalse();
+    }
+
+    @Test
+    void historyRejectsNonMember() {
+        when(roomRepository.existsById(roomId)).thenReturn(true);
+        when(memberRepository.existsByIdRoomIdAndIdUserId(roomId, senderId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.history(roomId, senderId, null, 50))
+                .isInstanceOf(NotRoomMemberException.class);
+        verify(messageRepository, never()).findNewest(any(), any());
+    }
+
+    @Test
+    void historyRejectsMissingRoom() {
+        when(roomRepository.existsById(roomId)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.history(roomId, senderId, null, 50))
+                .isInstanceOf(RoomNotFoundException.class);
+        verify(messageRepository, never()).findNewest(any(), any());
     }
 }

@@ -122,3 +122,18 @@ By default inbound frames are handled on a thread pool, so two frames from one s
 
 ## The simple broker sends no RECEIPT
 Subscribing with a `receipt` header never gets a RECEIPT from the in-memory broker, so tests cannot wait for it. The integration test publishes probe messages until the subscription delivers one.
+
+## Offset vs keyset pagination
+`OFFSET n` makes the database find and throw away n rows, so page 3000 is ~3000x the work of page 1, and the result shifts when rows are inserted (a new message pushes everything down one slot, so the next page repeats the last row(s) of the previous one). Keyset pagination remembers a *value* (`seq` of the oldest message seen) and asks `WHERE seq < cursor ORDER BY seq DESC LIMIT n`: the index jumps straight to the cursor, cost is constant, and inserts at the newest end cannot move it. Needs a unique, monotonic ordering key (`seq`, not `created_at`, which can tie); the trade-off is no "jump to page 17", only next/previous.
+
+## limit + 1
+To know whether an older page exists without a `COUNT(*)`, fetch `limit + 1` rows: if the extra row came back, `hasMore = true`; drop it before responding. One query, no count scan.
+
+## Cursor stability under inserts
+Page 1 = newest 50, then 5 new messages arrive, then page 2 with `before = page1.nextBefore`: the cursor refers to a fixed message, so page 2 is exactly the 50 messages just below it, contiguous, with none from page 1 and none of the new ones. With `OFFSET 50` page 2 would start 5 rows too early and repeat 5 messages from page 1. The integration test `cursorIsStableWhenNewMessagesArriveBetweenPages` pins this.
+
+## HandlerMethodValidationException
+Constraint annotations directly on `@RequestParam`/`@PathVariable` (`@Min`, `@Max`) are validated by Spring MVC itself (6.1+) and, unlike `@Valid @RequestBody` (MethodArgumentNotValidException), fail with `HandlerMethodValidationException`. Without a dedicated handler it fell through to the generic `ErrorResponse` branch with no parameter name. We map it to a 400 ProblemDetail with `errors: {param: message}`; non-numeric values fail earlier, at conversion, as `MethodArgumentTypeMismatchException` (same `errors` shape). No `@Validated` on the controller is needed (adding it would switch to AOP-based `ConstraintViolationException` instead).
+
+## Planner and skewed data
+In a throwaway experiment with one room holding all rows, Postgres ignored `idx_messages_room_seq` and used the global `seq` index, because the `room_id` filter removes nothing. Always check EXPLAIN on realistic data distribution before concluding an index is (un)used.

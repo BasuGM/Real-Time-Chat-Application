@@ -32,6 +32,23 @@ The creator of a room is automatically a member. `MemberResponse`: `{userId, use
 - `GET /api/rooms/{id}/members`: members ordered by `joinedAt` ascending (ties by user id). Only members may list; a non-member gets 403 `You are not a member of this room`.
 - All three return 404 `Room not found` for an unknown room.
 
+## Message history
+`GET /api/rooms/{roomId}/messages?before={seq}&limit={n}`. Members only (Bearer token required).
+
+| Param | Default | Rules |
+|---|---|---|
+| `before` | absent = start from the newest message | optional, integer >= 1; returns messages with `seq` strictly lower |
+| `limit` | 50 | integer 1-100 |
+
+Response `MessagePage`: `{messages: [ChatMessageResponse], nextBefore, hasMore}`.
+- `messages` are **oldest first** within the page, so a client can render them as-is. `ChatMessageResponse` is the same shape as the STOMP broadcast: `{id, seq, roomId, sender: {id, username}, content, createdAt}`.
+- `nextBefore` is the `seq` of the oldest message in this page (`null` when the page is empty). Pass it as `before` to get the next older page.
+- `hasMore` is `true` when older messages exist beyond this page.
+
+**Scrolling up:** call without `before` for the latest page; prepend it to the view. While `hasMore`, call again with `before=<nextBefore of the last page>` and prepend the result. Stop when `hasMore` is `false`. Live messages arriving over STOMP carry their own `seq`, so they never disturb the cursor: pages are anchored to a message, not to a position.
+
+Errors: 400 `Validation failed` with `errors.limit` / `errors.before` for out-of-range values, or `Invalid value for parameter 'before'` (+ `errors`) when not a number; 401 no/invalid token; 403 `You are not a member of this room`; 404 `Room not found`.
+
 ## WebSocket (STOMP)
 
 - **Endpoint:** `ws://localhost:8080/ws` (plain WebSocket, no SockJS). The handshake itself is unauthenticated; the origin must match `app.websocket.allowed-origins` (env `WS_ALLOWED_ORIGINS`, dev default `http://localhost:*`).
@@ -132,7 +149,8 @@ All errors are RFC 9457 `application/problem+json`: `{"status","title","detail"}
 | 401 | no token on a protected path | `Authentication required` |
 | 401 | bad signature, wrong issuer, expired or malformed token | `Invalid or expired token` |
 | 403 | authenticated but not allowed (no roles yet) | `Access denied` |
-| 403 | listing members of a room you have not joined | `You are not a member of this room` |
+| 403 | listing members or reading history of a room you have not joined | `You are not a member of this room` |
+| 400 | `limit` / `before` out of range on message history | `Validation failed` (+ `errors.<param>`) |
 | 400 | `{id}` is not a UUID | `Invalid value for parameter 'id'` |
 | 404 | token valid but user no longer exists | `User not found` |
 | 404 | no room with that id | `Room not found` |

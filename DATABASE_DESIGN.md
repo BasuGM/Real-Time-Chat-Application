@@ -46,7 +46,8 @@ Indexes:
 | created_at | TIMESTAMPTZ | NOT NULL, default `now()` (the entity sets it in `@PrePersist`) |
 
 - **`seq` vs `created_at`**: `seq` is the ordering key. Timestamps can tie or (across app instances/clocks) go backwards; an identity value cannot. Gaps are possible (rolled-back inserts consume values) but order is monotonic in insert order. History pagination (M8) will use `seq` as the cursor. Hibernate never writes `seq` (`insertable=false`) and reads it back from the INSERT (`@Generated`).
-- `idx_messages_room_seq` on `(room_id, seq DESC)`: serves "latest N messages of a room" and "older than seq X" as a backward index scan with no sort.
+- `idx_messages_room_seq` on `(room_id, seq DESC)`: serves "latest N messages of a room" and "older than seq X" as an index scan with no sort. History (M8) runs `WHERE room_id = ? [AND seq < ?] ORDER BY seq DESC LIMIT n+1`: the index is entered at `(room, cursor)` and the first n+1 entries are read, so cost depends on the page size, not on how deep the cursor is (no OFFSET).
+  - Measured (600k rows, 100 rooms + a 200k-row room): `OFFSET 150000 LIMIT 50` read 150,050 index entries (~20-48 ms), the keyset query read 50 (~0.05 ms). For a room that is a small share of the table the planner used `idx_messages_room_seq` (`Index Cond: room_id = ? AND seq < ?`, no filter). When one room is nearly the whole table, or its rows are all older than everything else, the planner may instead walk the global `messages_seq_key` index and filter by room (correct, but it skipped 400k rows for the "newest page" query in the artificial data set). Real data interleaves rooms, so this should not occur; watch it if a quiet room's first page gets slow.
 - The CHECK mirrors the API limit, so the DB rejects what validation should already have stopped.
 
 ## Why `lower(name)`

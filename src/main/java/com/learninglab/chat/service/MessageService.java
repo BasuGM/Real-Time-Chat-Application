@@ -1,6 +1,8 @@
 package com.learninglab.chat.service;
 
 import com.learninglab.chat.dto.ChatMessageResponse;
+import com.learninglab.chat.dto.MessagePage;
+import com.learninglab.chat.dto.MessageRow;
 import com.learninglab.chat.entity.Message;
 import com.learninglab.chat.entity.User;
 import com.learninglab.chat.exception.NotRoomMemberException;
@@ -10,9 +12,13 @@ import com.learninglab.chat.repository.ChatRoomRepository;
 import com.learninglab.chat.repository.MessageRepository;
 import com.learninglab.chat.repository.RoomMemberRepository;
 import com.learninglab.chat.repository.UserRepository;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -45,5 +51,29 @@ public class MessageService {
         Message message = new Message(roomRepository.getReferenceById(roomId), sender, content.trim());
         // Flush so the DB-generated seq is read back before we map the response.
         return ChatMessageResponse.from(messageRepository.saveAndFlush(message));
+    }
+
+    /**
+     * Keyset page of history, newest page first. Fetches limit + 1 rows: the extra row only proves an older
+     * page exists (hasMore) and is dropped. Output is reversed to ascending seq so clients can render directly.
+     */
+    @Transactional(readOnly = true)
+    public MessagePage history(UUID roomId, UUID requesterId, Long before, int limit) {
+        if (!roomRepository.existsById(roomId)) {
+            throw new RoomNotFoundException();
+        }
+        if (!memberRepository.existsByIdRoomIdAndIdUserId(roomId, requesterId)) {
+            throw new NotRoomMemberException();
+        }
+        Limit fetch = Limit.of(limit + 1);
+        List<MessageRow> rows = before == null
+                ? messageRepository.findNewest(roomId, fetch)
+                : messageRepository.findBefore(roomId, before, fetch);
+        boolean hasMore = rows.size() > limit;
+        List<MessageRow> page = new ArrayList<>(hasMore ? rows.subList(0, limit) : rows);
+        Collections.reverse(page); // DB order is seq DESC
+        List<ChatMessageResponse> messages = page.stream().map(MessageRow::toResponse).toList();
+        Long nextBefore = messages.isEmpty() ? null : messages.get(0).seq();
+        return new MessagePage(messages, nextBefore, hasMore);
     }
 }

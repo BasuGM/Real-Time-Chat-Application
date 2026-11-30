@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Real-time chat backend: Spring Boot 4.2, Java 21, PostgreSQL, Flyway. Built incrementally by milestone (see [PROGRESS.md](PROGRESS.md); [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) has the full feature scope). **Current status:** M1-M6 done (registration, login/JWT issuing, request-time JWT validation + `GET /api/users/me`, chat rooms, room membership, WebSocket + STOMP infrastructure with JWT on CONNECT and membership-checked SUBSCRIBE); M7 live messaging (send over STOMP, persist, broadcast, join/leave events, private errors on `/user/queue/errors`) in progress; history (M8) and hardening (M9) are still to come. Update this line at the end of every milestone. Commits are one per milestone.
+Real-time chat backend: Spring Boot 4.2, Java 21, PostgreSQL, Flyway. Built incrementally by milestone (see [PROGRESS.md](PROGRESS.md); [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) has the full feature scope). **Current status:** M1-M7 done (registration, login/JWT issuing, request-time JWT validation + `GET /api/users/me`, chat rooms, room membership, WebSocket + STOMP infrastructure with JWT on CONNECT and membership-checked SUBSCRIBE, live messaging: send over STOMP, persist, broadcast, join/leave events, private errors on `/user/queue/errors`); M8 REST message history (`GET /api/rooms/{roomId}/messages`, keyset pagination on `seq`) in progress; history (M8) and hardening (M9) are still to come. Update this line at the end of every milestone. Commits are one per milestone.
 
 ## Commands
 
